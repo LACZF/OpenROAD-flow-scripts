@@ -252,7 +252,7 @@ if [ ! -z "${OPENROAD_ONLY+x}" ]; then
 fi
 
 if [[ "$PROC" == "-1" ]]; then
-        if [[ "$OSTYPE" == "linux-gnu"* ]]; then
+        if [[ "$OSTYPE" == "linux-gnu"* || "$(uname -s)" == "HarmonyOS" ]]; then
                 PROC=$(nproc --all)
         elif [[ "$OSTYPE" == "darwin"* ]]; then
                 PROC=$(sysctl -n hw.ncpu)
@@ -374,6 +374,30 @@ __local_build()
                 export LIBRARY_PATH="${_joined_paths}${LIBRARY_PATH:+:$LIBRARY_PATH}"
                 echo "[INFO] General LIBRARY_PATH=$LIBRARY_PATH"
         fi
+        # HarmonyOS (OpenHarmony PC): build with the Homebrew LLVM and
+        # native TLS to match the Homebrew bottles. tools/OpenROAD's
+        # Build.sh adds the OpenROAD-specific CMake flags itself; Yosys
+        # gets its flags through YOSYS_ARGS below.
+        if [[ "$(uname -s)" == "HarmonyOS" ]]; then
+                _hos_brew="$(brew --prefix)"
+                if [[ ! -x "${_hos_brew}/opt/llvm/bin/clang" || ! -x "${_hos_brew}/opt/llvm/bin/clang++" ]]; then
+                        echo "[ERROR] Homebrew LLVM not found or broken. Run: brew install llvm" >&2
+                        exit 1
+                fi
+                export CC="${_hos_brew}/opt/llvm/bin/clang"
+                export CXX="${_hos_brew}/opt/llvm/bin/clang++"
+                export PATH="${_hos_brew}/opt/llvm/bin:${_hos_brew}/opt/bison/bin:${_hos_brew}/opt/flex/bin:${PATH}"
+                # CMake has no HarmonyOS platform; every try_compile and
+                # find module misbehaves without mapping it to Linux.
+                YOSYS_ARGS+=" -DCMAKE_SYSTEM_NAME=Linux"
+                # The Homebrew LLVM defaults to its ohos target, which
+                # enables emulated TLS; the bottles use native TLS.
+                YOSYS_ARGS+=" -DCMAKE_C_FLAGS=-fno-emulated-tls"
+                YOSYS_ARGS+=" -DCMAKE_CXX_FLAGS=-fno-emulated-tls"
+                # The brew readline is keg-only; without the prefix CMake
+                # cannot find it and the viz pass fails to link.
+                YOSYS_ARGS+=" -DCMAKE_PREFIX_PATH=${_hos_brew}/opt/readline"
+        fi
         # EL8: the default GCC 8 is too old for Yosys, which needs C++20.
         # It stays active for kepler-formal, which uses the host compiler
         # where no downloaded clang is registered (aarch64).
@@ -414,20 +438,37 @@ __local_build()
                 ${YOSYS_ARGS}
         ${NICE} cmake --build tools/yosys/build --target install -j "${PROC}"
 
-        echo "[INFO FLW-0031] Installing kepler-formal"
-        # etc/kepler-formal pins kepler-formal; Bazel downloads it, its
-        # dependencies and the compiler. See etc/kepler-formal/README.md.
-        if ! command -v bazelisk &> /dev/null; then
-                echo "[ERROR FLW-0034] kepler-formal needs bazelisk; run etc/DependencyInstaller.sh -common." >&2
-                exit 1
+        # On HarmonyOS, the executables cmake --install produces are
+        # rejected by the exec policy (Operation not permitted): only the
+        # linker-attached signature, preserved by cp, authorizes exec, and
+        # cmake's install drops it. Re-copy each installed executable from
+        # its signed build-dir original. Scripts such as yosys-config and
+        # yosys-smtbmc are not affected.
+        if [[ "$(uname -s)" == "HarmonyOS" ]]; then
+                cp -f tools/yosys/build/yosys "${INSTALL_PATH}/yosys/bin/yosys"
+                cp -f tools/yosys/build/yosys-abc "${INSTALL_PATH}/yosys/bin/yosys-abc"
         fi
-        KEPLER_PREFIX="${INSTALL_PATH}/kepler-formal"
-        if [[ "${KEPLER_PREFIX}" != /* ]]; then
-                KEPLER_PREFIX="$(pwd)/${KEPLER_PREFIX}"
+
+        if [[ "$(uname -s)" == "HarmonyOS" ]]; then
+                # kepler-formal needs Bazel, which hermetically downloads
+                # glibc-based toolchains that cannot run on HarmonyOS.
+                echo "[INFO FLW-0031] Skipping kepler-formal on HarmonyOS: Bazel is not supported."
+        else
+                echo "[INFO FLW-0031] Installing kepler-formal"
+                # etc/kepler-formal pins kepler-formal; Bazel downloads it, its
+                # dependencies and the compiler. See etc/kepler-formal/README.md.
+                if ! command -v bazelisk &> /dev/null; then
+                        echo "[ERROR FLW-0034] kepler-formal needs bazelisk; run etc/DependencyInstaller.sh -common." >&2
+                        exit 1
+                fi
+                KEPLER_PREFIX="${INSTALL_PATH}/kepler-formal"
+                if [[ "${KEPLER_PREFIX}" != /* ]]; then
+                        KEPLER_PREFIX="$(pwd)/${KEPLER_PREFIX}"
+                fi
+                (cd "${DIR}/etc/kepler-formal" && \
+                        ${NICE} bazelisk run --jobs="${PROC}" //:install -- "${KEPLER_PREFIX}" && \
+                        ./install_licenses.sh "${KEPLER_PREFIX}")
         fi
-        (cd "${DIR}/etc/kepler-formal" && \
-                ${NICE} bazelisk run --jobs="${PROC}" //:install -- "${KEPLER_PREFIX}" && \
-                ./install_licenses.sh "${KEPLER_PREFIX}")
 
         if [ ${WITH_VERIFIC} -eq 1 ]; then
                 echo "[INFO FLW-0032] Cleaning up Verific components."

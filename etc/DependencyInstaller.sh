@@ -125,6 +125,26 @@ if sys.version_info < (3, 12):
 '
 }
 
+# HarmonyOS refuses to load unsigned shared objects; wheel libraries
+# extracted by pip are unsigned. Re-sign every extension module under the
+# Python user site-packages with the SDK binary-sign-tool in self-sign
+# mode. The tool writes the signed copy to a separate file; cp preserves
+# the signature when putting it back in place.
+_harmonyosSignPythonExtensions() {
+    local site_dir so tmp
+    site_dir=$(python3 -c "import site; print(site.getusersitepackages())")
+    [[ -d "${site_dir}" ]] || return 0
+    for so in $(find "${site_dir}" -name "*.so*"); do
+        tmp=$(mktemp)
+        if binary-sign-tool sign -selfSign 1 -inFile "${so}" -outFile "${tmp}" >/dev/null 2>&1; then
+            cp -f "${tmp}" "${so}"
+        else
+            echo "WARNING: failed to sign ${so}" >&2
+        fi
+        rm -f "${tmp}"
+    done
+}
+
 _installPipCommon() {
     local lockfile piplock
     lockfile="${_script_dir}/requirements-common_lock.txt"
@@ -154,12 +174,51 @@ _installPipCommon() {
         # it does not match an extras-bearing pin such as
         # googleapis-common-protos[grpc]==X against a plain request for the same
         # package. Raise pip first, from its own hashed lock.
+        local pipUserFlags=()
+        local lockfileToInstall="${lockfile}"
+        if [[ "$(uname -s)" == "HarmonyOS" ]]; then
+            # The Homebrew Python is externally managed (PEP 668); installs
+            # into it need this flag.
+            pipUserFlags+=(--break-system-packages)
+            # The default TMPDIR (/data/storage/el2/base/cache) sits on a
+            # mount that refuses to load unsigned shared libraries, which
+            # breaks sdist builds (Cython's .so fails to import). Build
+            # under $HOME, where dlopen works.
+            export TMPDIR="${HOME}/.cache/pip-tmp"
+            mkdir -p "${TMPDIR}"
+            # klayout publishes no musl wheel and its source build fails on
+            # HarmonyOS, so the GDS-written finish step is unavailable
+            # there. Drop it, with its continuation hash lines, from the
+            # lock; everything else has musl wheels.
+            # pyyaml 6.0.3 ships no musl wheel and its sdist needs Cython
+            # whose wheel libraries are unsigned (see below), so the build
+            # cannot run; 6.0.4 publishes a musl wheel. Replace the hashed
+            # 6.0.3 pin block with a 6.0.4 pin hashed against that wheel
+            # (the file's other hashes put pip in require-hashes mode).
+            # Note: grpcio's musl wheel segfaults on import under the
+            # HarmonyOS musl, but its pin must stay so pip's hashed
+            # resolution keeps working; nothing in the flow imports it.
+            lockfileToInstall=$(mktemp)
+            awk '/^klayout==/{skip=1}
+                 skip { if ($0 !~ /\\$/) skip=0; next }
+                 /^pyyaml==6\.0\.3 \\$/ {
+                     print "pyyaml==6.0.4 \\"
+                     print "    --hash=sha256:8e0cd755ce5e9009fd95f9c553e5942478feb8f7dffa19435641fcdc3c20e8ca"
+                     skip=1; next }
+                 { print }' "${lockfile}" > "${lockfileToInstall}"
+        fi
         if [[ $(id -u) == 0 ]]; then
-            python3 -m pip install --no-cache-dir --upgrade --require-hashes -r "$piplock"
-            python3 -m pip install --no-cache-dir -r "$lockfile"
+            python3 -m pip install --no-cache-dir "${pipUserFlags[@]}" --upgrade --require-hashes -r "$piplock"
+            python3 -m pip install --no-cache-dir "${pipUserFlags[@]}" -r "$lockfileToInstall"
         else
-            python3 -m pip install --no-cache-dir --user --upgrade --require-hashes -r "$piplock"
-            python3 -m pip install --no-cache-dir --user -r "$lockfile"
+            python3 -m pip install --no-cache-dir "${pipUserFlags[@]}" --user --upgrade --require-hashes -r "$piplock"
+            python3 -m pip install --no-cache-dir "${pipUserFlags[@]}" --user -r "$lockfileToInstall"
+        fi
+        if [[ "${lockfileToInstall}" != "${lockfile}" ]]; then
+            rm -f "${lockfileToInstall}"
+        fi
+        if [[ "$(uname -s)" == "HarmonyOS" ]]; then
+            _harmonyosSignPythonExtensions
         fi
     fi
 }
@@ -410,6 +469,12 @@ constantBuildDir="false"
 CI="no"
 # OpenROAD build system to install dependencies for: bazel or cmake
 buildSystem="bazel"
+# Bazel hermetically downloads glibc-based toolchains and prebuilt
+# dependencies, which cannot run on HarmonyOS (musl); the CMake build is
+# the only option there.
+if [[ "$(uname -s)" == "HarmonyOS" ]]; then
+    buildSystem="cmake"
+fi
 
 # default values, can be overwritten by cmdline args
 while [ "$#" -gt 0 ]; do
@@ -507,6 +572,13 @@ case "${platform}" in
         fi
         os="Darwin"
         ;;
+    "HarmonyOS" )
+        if [[ $(id -u) == 0 ]]; then
+            echo "ERROR: cannot install on HarmonyOS with root or sudo." >&2
+            exit 1
+        fi
+        os="HarmonyOS"
+        ;;
     *)
         echo "${platform} is not supported" >&2
         _help
@@ -598,6 +670,15 @@ case "${os}" in
         if [[ "${option}" == "base" || "${option}" == "all" ]]; then
             _installDarwinPackages
         fi
+        if [[ "${option}" == "common" || "${option}" == "all" ]]; then
+            _installPipCommon
+        fi
+        ;;
+    "HarmonyOS" )
+        if [[ ${CI} == "yes" ]]; then
+            echo "WARNING: Installing CI dependencies is not supported on HarmonyOS" >&2
+        fi
+        _installORDependencies
         if [[ "${option}" == "common" || "${option}" == "all" ]]; then
             _installPipCommon
         fi
