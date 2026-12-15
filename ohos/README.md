@@ -57,8 +57,9 @@ which means developer options → wireless debugging:
 
 1. Settings → System → Developer options → Wireless debugging (On).  Note the
    port shown there.
-2. `devecocli signature generate` once (needs `devecocli auth login`), then
-   `devecocli run --device local` from `ohos/OpenROADViewer`
+2. `make ohos-signature` once (runs `devecocli signature generate`; needs
+   `devecocli auth login`), then `devecocli run --device local` from
+   `ohos/OpenROADViewer`
    (or `hdc tconn 127.0.0.1:<port>` first and `devecocli run --skip-build`).
 
 The native OpenROADViewer window is the default display channel on

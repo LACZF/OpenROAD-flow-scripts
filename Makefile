@@ -54,7 +54,7 @@ DEPS_INSTALLER = tools/OpenROAD/etc/DependencyInstaller.sh
 OPENROAD_BUILDER = tools/OpenROAD/etc/Build.sh
 
 .PHONY: help all deps deps-base deps-common qt5 tools openroad yosys klayout \
-        ohos ohos-qpa ohos-viewer ohos-viewer-clean devecocli-check flow gui clean clean-flow
+        ohos ohos-qpa ohos-viewer ohos-viewer-clean ohos-signature devecocli-check flow gui clean clean-flow
 .NOTPARALLEL:
 
 OPENROAD_USE_VIEWER ?= 1
@@ -104,6 +104,8 @@ help:
 	@echo "                into QT5_PREFIX/plugins/platforms."
 	@echo "  ohos-viewer   Build the OpenROADViewer hap (needs devecocli)."
 	@echo "  ohos-viewer-clean  Remove the OpenROADViewer build outputs."
+	@echo "  ohos-signature     Generate the OpenROADViewer signing materials"
+	@echo "                     (once per machine; FORCE=1 overwrites)."
 	@echo ""
 	@echo "Flow targets:"
 	@echo "  flow          Synthesis through routed GDS (yosys -> floorplan ->"
@@ -250,6 +252,13 @@ ohos-qpa:
 	    -DCMAKE_CXX_COMPILER=$(OHOS_LLVM)/clang++
 	cmake --build $(OHOS_QPA_DIR)/build -j $(BUILD_THREADS)
 	cp -f $(OHOS_QPA_DIR)/build/platforms/libqohos.so $(QT5_PREFIX)/plugins/platforms/
+
+# Generate the OpenROADViewer signing materials and write them into
+# ohos/OpenROADViewer/build-profile.json5 (not tracked; machine specific).
+# Needs "devecocli auth login" once.  Pass FORCE=1 to overwrite existing
+# materials.
+ohos-signature: devecocli-check
+	cd $(OHOS_VIEWER_DIR) && $(DEVECO_CLI) signature generate --product $(OHOS_VIEWER_PRODUCT) $(if $(filter 1,$(FORCE)),--force)
 
 ohos-viewer: devecocli-check
 	cd $(OHOS_VIEWER_DIR) && $(DEVECO_CLI) build --product $(OHOS_VIEWER_PRODUCT) --modules entry@default --build-mode $(OHOS_VIEWER_BUILD_MODE)
