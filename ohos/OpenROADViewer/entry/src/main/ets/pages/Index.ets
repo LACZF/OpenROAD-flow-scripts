@@ -1,0 +1,338 @@
+import { image } from '@kit.ImageKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { KeyCode } from '@kit.InputKit';
+import { FrameServer } from '../common/FrameServer';
+import { RectInfo, VIEWER_DEFAULT_PORT } from '../common/ViewerProtocol';
+
+const TAG: string = 'ORViewer';
+const TILE_PX: number = 512;
+
+@Observed
+class Tile {
+  px: image.PixelMap | undefined = undefined;
+  version: number = 0;
+  dirty: boolean = false;
+  x: number = 0;
+  y: number = 0;
+  w: number = 0;
+  h: number = 0;
+}
+
+@Component
+struct TileView {
+  @ObjectLink tile: Tile;
+  @Prop density: number;
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (this.tile.px !== undefined) {
+        Image(this.tile.px)
+          .interpolation(ImageInterpolation.None)
+          .objectFit(ImageFit.Fill)
+          .width('100%')
+          .height('100%')
+        Text(this.tile.version.toString())
+          .visibility(Visibility.None)
+          .width(0)
+          .height(0)
+      }
+    }
+    .width(this.tile.w / this.density)
+    .height(this.tile.h / this.density)
+    .position({ x: this.tile.x / this.density, y: this.tile.y / this.density })
+  }
+}
+
+@Entry
+@Component
+struct Index {
+  @State status: string = 'Waiting for OpenROAD to connect on 127.0.0.1:' + VIEWER_DEFAULT_PORT;
+  @State connected: boolean = false;
+  @State tiles: Tile[] = [];
+  @StorageLink('winW') @Watch('onWindowSize') winW: number = 0;
+  @StorageLink('winH') @Watch('onWindowSize') winH: number = 0;
+  @StorageLink('density') densityPx: number = 1;
+  @StorageLink('viewerPort') viewerPort: number = VIEWER_DEFAULT_PORT;
+  private server: FrameServer = FrameServer.instance();
+  private fbW: number = 0;
+  private fbH: number = 0;
+  private renderTimerActive: boolean = false;
+  private lastRenderMs: number = 0;
+  private shiftDown: boolean = false;
+  private ctrlDown: boolean = false;
+  private altDown: boolean = false;
+  private metaDown: boolean = false;
+  private lastX: number = 0;
+  private lastY: number = 0;
+  private lastMoveMs: number = 0;
+
+  aboutToAppear(): void {
+    this.server.setHandlers(
+      (r: RectInfo, px: ArrayBuffer, offset: number) => {
+        this.applyFrame(r, px, offset);
+      },
+      (count: number) => {
+        this.requestRender();
+      },
+      () => {
+        this.connected = true;
+        this.status = 'Connected';
+        this.sendHelloNow();
+      },
+      () => {
+        this.connected = false;
+        this.status = 'Disconnected, waiting for OpenROAD on 127.0.0.1:' + this.viewerPort;
+      }
+    );
+    this.server.start(this.viewerPort).then(() => {
+      hilog.info(0x0000, TAG, 'listening on %{public}d', this.viewerPort);
+      this.status = 'Listening on 127.0.0.1:' + this.viewerPort;
+    }).catch((e: BusinessError) => {
+      hilog.error(0x0000, TAG, 'listen failed %{public}d %{public}s', e.code, e.message);
+      this.status = 'Listen failed: ' + e.message;
+    });
+  }
+
+  aboutToDisappear(): void {
+    this.server.sendClose();
+  }
+
+  private vpW(): number {
+    return this.densityPx > 0 ? Math.round(this.winW / this.densityPx) : this.winW;
+  }
+
+  private vpH(): number {
+    return this.densityPx > 0 ? Math.round(this.winH / this.densityPx) : this.winH;
+  }
+
+  private sendHelloNow(): void {
+    this.server.sendHello(this.winW, this.winH, this.vpW(), this.vpH());
+  }
+
+  onWindowSize(): void {
+    if (this.server.isConnected()) {
+      this.sendHelloNow();
+    }
+  }
+
+  private buildTiles(w: number, h: number): void {
+    const next: Tile[] = [];
+    for (let y = 0; y < h; y += TILE_PX) {
+      for (let x = 0; x < w; x += TILE_PX) {
+        const tw: number = Math.min(TILE_PX, w - x);
+        const th: number = Math.min(TILE_PX, h - y);
+        const opts: image.InitializationOptions = {
+          size: { width: tw, height: th },
+          srcPixelFormat: image.PixelMapFormat.BGRA_8888,
+          pixelFormat: image.PixelMapFormat.BGRA_8888,
+          editable: true
+        };
+        const tile: Tile = new Tile();
+        tile.x = x;
+        tile.y = y;
+        tile.w = tw;
+        tile.h = th;
+        try {
+          tile.px = image.createPixelMapSync(new ArrayBuffer(tw * th * 4), opts);
+        } catch (e) {
+          const err: BusinessError = e as BusinessError;
+          hilog.error(0x0000, TAG, 'createPixelMap failed %{public}d %{public}s', err.code, err.message);
+          tile.px = undefined;
+        }
+        next.push(tile);
+      }
+    }
+    this.tiles = next;
+    this.fbW = w;
+    this.fbH = h;
+    hilog.info(0x0000, TAG, 'tiles rebuilt for %{public}dx%{public}d (%{public}d tiles)', w, h,
+      next.length);
+  }
+
+  private applyFrame(r: RectInfo, px: ArrayBuffer, offset: number): void {
+    if (r.fullW <= 0 || r.fullH <= 0 || r.w <= 0 || r.h <= 0) {
+      return;
+    }
+    if (this.fbW !== r.fullW || this.fbH !== r.fullH) {
+      this.buildTiles(r.fullW, r.fullH);
+    }
+    const stride: number = r.w * 4;
+    for (let i = 0; i < this.tiles.length; i++) {
+      const tile: Tile = this.tiles[i];
+      if (tile.px === undefined) {
+        continue;
+      }
+      const ix: number = Math.max(r.x, tile.x);
+      const iy: number = Math.max(r.y, tile.y);
+      const ex: number = Math.min(r.x + r.w, tile.x + tile.w);
+      const ey: number = Math.min(r.y + r.h, tile.y + tile.h);
+      if (ex <= ix || ey <= iy) {
+        continue;
+      }
+      const sx: number = ix - r.x;
+      const sy: number = iy - r.y;
+      const area: image.PositionArea = {
+        pixels: px,
+        offset: offset + sy * stride + sx * 4,
+        stride: stride,
+        region: { size: { width: ex - ix, height: ey - iy }, x: ix - tile.x, y: iy - tile.y }
+      };
+      try {
+        tile.px.writePixelsFromAreaSync(area);
+        tile.dirty = true;
+      } catch (e) {
+        const err: BusinessError = e as BusinessError;
+        hilog.error(0x0000, TAG, 'writePixels failed %{public}d %{public}s', err.code, err.message);
+      }
+    }
+  }
+
+  private requestRender(): void {
+    if (this.renderTimerActive) {
+      return;
+    }
+    const now: number = Date.now();
+    const delay: number = this.lastRenderMs + 16 > now ? this.lastRenderMs + 16 - now : 0;
+    this.renderTimerActive = true;
+    setTimeout(() => {
+      this.renderTimerActive = false;
+      this.lastRenderMs = Date.now();
+      for (let i = 0; i < this.tiles.length; i++) {
+        const tile: Tile = this.tiles[i];
+        if (tile.dirty) {
+          tile.dirty = false;
+          tile.version = tile.version + 1;
+        }
+      }
+    }, delay);
+  }
+
+  private modBits(): number {
+    let m: number = 0;
+    if (this.shiftDown) {
+      m = m + 1;
+    }
+    if (this.ctrlDown) {
+      m = m + 2;
+    }
+    if (this.altDown) {
+      m = m + 4;
+    }
+    if (this.metaDown) {
+      m = m + 8;
+    }
+    return m;
+  }
+
+  private isShiftCode(code: number): boolean {
+    return code === KeyCode.KEYCODE_SHIFT_LEFT || code === KeyCode.KEYCODE_SHIFT_RIGHT;
+  }
+
+  private isCtrlCode(code: number): boolean {
+    return code === KeyCode.KEYCODE_CTRL_LEFT || code === KeyCode.KEYCODE_CTRL_RIGHT;
+  }
+
+  private isAltCode(code: number): boolean {
+    return code === KeyCode.KEYCODE_ALT_LEFT || code === KeyCode.KEYCODE_ALT_RIGHT;
+  }
+
+  private isMetaCode(code: number): boolean {
+    return code === KeyCode.KEYCODE_META_LEFT || code === KeyCode.KEYCODE_META_RIGHT;
+  }
+
+  private handleKey(event: KeyEvent): void {
+    const pressed: boolean = event.type === KeyType.Down;
+    const code: number = event.keyCode;
+    if (this.isShiftCode(code)) {
+      this.shiftDown = pressed;
+    } else if (this.isCtrlCode(code)) {
+      this.ctrlDown = pressed;
+    } else if (this.isAltCode(code)) {
+      this.altDown = pressed;
+    } else if (this.isMetaCode(code)) {
+      this.metaDown = pressed;
+    }
+    let cp: number = 0;
+    if (pressed && event.keyText !== undefined && event.keyText.length > 0) {
+      cp = event.keyText.charCodeAt(0);
+    }
+    this.server.sendKey(code, pressed, this.modBits(), cp);
+  }
+
+  private handleMouse(event: MouseEvent): void {
+    this.lastX = event.x;
+    this.lastY = event.y;
+    if (event.action === MouseAction.Move) {
+      const now: number = Date.now();
+      if (now - this.lastMoveMs < 16) {
+        return;
+      }
+      this.lastMoveMs = now;
+      this.server.sendMouseMove(event.x, event.y);
+      return;
+    }
+    if (event.action === MouseAction.Press || event.action === MouseAction.Release) {
+      let btn: number = 1;
+      if (event.button === MouseButton.Right) {
+        btn = 2;
+      } else if (event.button === MouseButton.Middle) {
+        btn = 3;
+      }
+      this.server.sendMouseButton(btn, event.action === MouseAction.Press, event.x, event.y);
+    }
+  }
+
+  private handleTouch(event: TouchEvent): void {
+    if (event.touches.length === 0) {
+      return;
+    }
+    const t: TouchObject = event.touches[0];
+    if (event.type === TouchType.Down) {
+      this.server.sendMouseButton(1, true, t.x, t.y);
+    } else if (event.type === TouchType.Move) {
+      this.server.sendMouseMove(t.x, t.y);
+    } else if (event.type === TouchType.Up) {
+      this.server.sendMouseButton(1, false, t.x, t.y);
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      ForEach(this.tiles, (tile: Tile) => {
+        TileView({ tile: tile, density: this.densityPx })
+      }, (tile: Tile) => tile.x + '_' + tile.y + '_' + tile.w + '_' + tile.h)
+
+      if (!this.connected) {
+        Text(this.status)
+          .fontSize(14)
+          .fontColor('#E0E0E0')
+          .backgroundColor('#66000000')
+          .padding(6)
+          .margin(8)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(Color.Black)
+    .clip(true)
+    .focusable(true)
+    .defaultFocus(true)
+    .focusOnTouch(true)
+    .onMouse((event: MouseEvent) => {
+      this.handleMouse(event);
+    })
+    .onTouch((event: TouchEvent) => {
+      this.handleTouch(event);
+    })
+    .onAxisEvent((event: AxisEvent) => {
+      const s: number | undefined = event.scrollStep;
+      if (s !== undefined && s !== 0) {
+        this.server.sendWheel(0, s);
+      }
+    })
+    .onKeyEvent((event: KeyEvent) => {
+      this.handleKey(event);
+    })
+  }
+}

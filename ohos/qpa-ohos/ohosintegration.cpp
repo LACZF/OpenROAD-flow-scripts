@@ -1,0 +1,606 @@
+#include "ohosintegration.h"
+
+#include <qpa/qwindowsysteminterface.h>
+#include <QtCore/QCoreApplication>
+#include <QtCore/QEvent>
+#include <QtCore/QDateTime>
+#include <QtCore/QPointF>
+#include <QtCore/QtMath>
+#include <QtCore/QtEndian>
+#include <QtCore/QDebug>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QKeyEvent>
+#include <QtGui/QPainter>
+#include <QtGui/QWindow>
+#include <QtGui/QScreen>
+#include <private/qeventdispatcher_unix_p.h>
+#include <private/qfreetypefontdatabase_p.h>
+
+#include <cstring>
+
+namespace {
+enum MessageType : quint8 {
+    MsgHello = 'H',
+    MsgFrame = 'F',
+    MsgMouseMove = 'M',
+    MsgMouseButton = 'B',
+    MsgMouseWheel = 'W',
+    MsgKey = 'K',
+    MsgClose = 'C'
+};
+
+QByteArray envelope(quint8 type, const QByteArray &payload)
+{
+    QByteArray out;
+    out.resize(5 + payload.size());
+    out[0] = char(type);
+    const quint32 len = quint32(payload.size());
+    memcpy(out.data() + 1, &len, 4);
+    if (!payload.isEmpty())
+        memcpy(out.data() + 5, payload.constData(), size_t(payload.size()));
+    return out;
+}
+
+Qt::KeyboardModifiers toModifiers(int mods)
+{
+    Qt::KeyboardModifiers m;
+    if (mods & 1)
+        m |= Qt::ShiftModifier;
+    if (mods & 2)
+        m |= Qt::ControlModifier;
+    if (mods & 4)
+        m |= Qt::AltModifier;
+    if (mods & 8)
+        m |= Qt::MetaModifier;
+    return m;
+}
+
+Qt::MouseButton toMouseButton(int button)
+{
+    switch (button) {
+    case 2:
+        return Qt::RightButton;
+    case 3:
+        return Qt::MiddleButton;
+    default:
+        return Qt::LeftButton;
+    }
+}
+
+int toQtKey(quint16 code, quint32 *codepoint)
+{
+    if (codepoint)
+        *codepoint = 0;
+    switch (code) {
+    case 2012:
+        return Qt::Key_Up;
+    case 2013:
+        return Qt::Key_Down;
+    case 2014:
+        return Qt::Key_Left;
+    case 2015:
+        return Qt::Key_Right;
+    case 2045:
+    case 2046:
+        return Qt::Key_Alt;
+    case 2047:
+    case 2048:
+        return Qt::Key_Shift;
+    case 2049:
+        return Qt::Key_Tab;
+    case 2050:
+        return Qt::Key_Space;
+    case 2054:
+        return Qt::Key_Return;
+    case 2055:
+        return Qt::Key_Backspace;
+    case 2057:
+        return Qt::Key_Minus;
+    case 2066:
+        return Qt::Key_Plus;
+    case 2068:
+        return Qt::Key_PageUp;
+    case 2069:
+        return Qt::Key_PageDown;
+    case 2070:
+        return Qt::Key_Escape;
+    case 2071:
+        return Qt::Key_Delete;
+    case 2072:
+    case 2073:
+        return Qt::Key_Control;
+    case 2076:
+    case 2077:
+        return Qt::Key_Meta;
+    case 2081:
+        return Qt::Key_Home;
+    case 2082:
+        return Qt::Key_End;
+    default:
+        break;
+    }
+    if (code >= 2090 && code <= 2101)
+        return Qt::Key_F1 + int(code - 2090);
+    if (code >= 2816 && code <= 2827)
+        return Qt::Key_F13 + int(code - 2816);
+    return 0;
+}
+} // namespace
+
+QOhosScreen::QOhosScreen(const QRect &geometry)
+    : m_geometry(geometry)
+{
+}
+
+QOhosWindow::QOhosWindow(QWindow *window, QOhosScreen *screen)
+    : QPlatformWindow(window)
+    , m_screen(screen)
+{
+    if (m_screen)
+        m_geometry = m_screen->geometry();
+}
+
+void QOhosWindow::setGeometry(const QRect &rect)
+{
+    if (m_geometry == rect)
+        return;
+    m_geometry = rect;
+    QWindowSystemInterface::handleGeometryChange(window(), rect);
+}
+
+void QOhosWindow::setVisible(bool visible)
+{
+    m_visible = visible;
+    if (visible) {
+        QWindowSystemInterface::handleExposeEvent(window(), QRegion(geometry()));
+        QWindowSystemInterface::handleWindowActivated(window(), Qt::ActiveWindowFocusReason);
+        QWindowSystemInterface::flushWindowSystemEvents();
+    }
+}
+
+void QOhosWindow::setWindowState(Qt::WindowStates state)
+{
+    m_state = state;
+    if ((state & Qt::WindowFullScreen) || (state & Qt::WindowMaximized)) {
+        const QRect g = m_screen->geometry();
+        if (m_geometry != g) {
+            m_geometry = g;
+            QWindowSystemInterface::handleGeometryChange(window(), g);
+        }
+        QWindowSystemInterface::handleExposeEvent(window(), QRegion(g));
+        QWindowSystemInterface::flushWindowSystemEvents();
+    }
+    QWindowSystemInterface::handleWindowStateChanged(window(), m_state);
+}
+
+void QOhosWindow::requestActivateWindow()
+{
+    QWindowSystemInterface::handleWindowActivated(window(), Qt::ActiveWindowFocusReason);
+}
+
+QOhosBackingStore::QOhosBackingStore(QWindow *window, QOhosIntegration *integration)
+    : QPlatformBackingStore(window)
+    , m_integration(integration)
+{
+}
+
+QOhosBackingStore::~QOhosBackingStore()
+{
+    if (m_integration)
+        m_integration->removeStore(this);
+}
+
+QPaintDevice *QOhosBackingStore::paintDevice()
+{
+    return &m_image;
+}
+
+void QOhosBackingStore::resize(const QSize &size, const QRegion &staticContents)
+{
+    Q_UNUSED(staticContents)
+    if (m_image.size() == size)
+        return;
+    // Keep what has already been painted: Qt does not repaint the whole
+    // window when the platform grows the backing store.
+    QImage resized(size, QImage::Format_ARGB32_Premultiplied);
+    resized.fill(Qt::black);
+    if (!m_image.isNull()) {
+        QPainter painter(&resized);
+        painter.drawImage(QPoint(0, 0), m_image);
+        painter.end();
+    }
+    m_image = resized;
+    // Resend everything: content painted before the resize has not reached
+    // the viewer yet (flushes are coalesced).
+    m_pending = QRegion(m_image.rect());
+}
+
+void QOhosBackingStore::flush(QWindow *window, const QRegion &region, const QPoint &offset)
+{
+    Q_UNUSED(window)
+    if (m_image.isNull() || !m_integration)
+        return;
+    // Coalesce: remember what changed and let the integration send it at the
+    // next frame tick.  Later paints overwrite earlier ones, so only the most
+    // recent content is ever transmitted.
+    if (region.isEmpty())
+        m_pending = m_image.rect();
+    else
+        m_pending += region.translated(-offset);
+    m_integration->scheduleFlush(this);
+}
+
+void QOhosBackingStore::flushPending()
+{
+    if (m_image.isNull() || !m_integration || m_pending.isEmpty())
+        return;
+    const QWindow *window = this->window();
+    const QPoint origin = window ? window->geometry().topLeft() : QPoint();
+    const QRect imageRect = m_image.rect();
+    const QRegion pending = m_pending;
+    m_pending = QRegion();
+    if (qEnvironmentVariableIsSet("OPENROAD_QPA_DUMP")) {
+        static int dumpCounter = 0;
+        if (dumpCounter < 6) {
+            m_image.save(QStringLiteral("/tmp/qpa_dump_%1.png").arg(dumpCounter++));
+            qInfo("ohos QPA: dump %d image %dx%d rects %d", dumpCounter,
+                  m_image.width(), m_image.height(), pending.rectCount());
+        }
+    }
+    for (const QRect &rawRect : pending) {
+        const QRect r = rawRect.intersected(imageRect);
+        if (r.isEmpty())
+            continue;
+        const uchar *data = m_image.constBits() + r.y() * m_image.bytesPerLine() + r.x() * 4;
+        m_integration->sendFrame(origin.x() + r.x(), origin.y() + r.y(), r.width(), r.height(),
+                                 data, m_image.bytesPerLine());
+    }
+}
+
+QOhosIntegration::QOhosIntegration(const QStringList &parameters)
+{
+    Q_UNUSED(parameters)
+    const QByteArray portEnv = qgetenv("OPENROAD_VIEWER_PORT");
+    if (!portEnv.isEmpty()) {
+        bool ok = false;
+        const int value = portEnv.toInt(&ok);
+        if (ok && value > 0 && value < 65536)
+            m_port = value;
+    }
+    if (qEnvironmentVariableIsEmpty("QT_QPA_FONTDIR"))
+        qputenv("QT_QPA_FONTDIR", QByteArray("/system/fonts"));
+}
+
+QOhosIntegration::~QOhosIntegration()
+{
+    if (m_socket) {
+        m_socket->disconnect();
+        m_socket->abort();
+        m_socket->deleteLater();
+        m_socket = nullptr;
+    }
+}
+
+void QOhosIntegration::initialize()
+{
+    m_socket = new QTcpSocket(qApp);
+    m_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    m_socket->setSocketOption(QAbstractSocket::SendBufferSizeSocketOption, 4 << 20);
+    m_socket->connectToHost(m_host, quint16(m_port));
+    if (!m_socket->waitForConnected(3000))
+        qFatal("ohos QPA: cannot connect to OpenROAD viewer at %s:%d: %s", qPrintable(m_host),
+               m_port, qPrintable(m_socket->errorString()));
+
+    QObject::connect(m_socket, &QTcpSocket::readyRead, qApp, [this]() { onReadyRead(); });
+    QObject::connect(m_socket, &QTcpSocket::disconnected, qApp, []() {
+        qWarning("ohos QPA: viewer disconnected, quitting");
+        QCoreApplication::quit();
+    });
+
+    while (!m_screen) {
+        if (!m_socket->waitForReadyRead(5000))
+            qFatal("ohos QPA: timed out waiting for viewer handshake");
+        onReadyRead();
+    }
+    QWindowSystemInterface::handleScreenAdded(m_screen, true);
+    int fps = 30;
+    if (const QByteArray fpsEnv = qgetenv("OPENROAD_VIEWER_FPS"); !fpsEnv.isEmpty()) {
+        const int requested = fpsEnv.toInt();
+        if (requested >= 1 && requested <= 120)
+            fps = requested;
+    }
+    m_flushTimer = new QTimer(qApp);
+    m_flushTimer->setInterval(qMax(1, 1000 / fps));
+    QObject::connect(m_flushTimer, &QTimer::timeout, qApp, [this]() {
+        const QList<QOhosBackingStore *> stores = m_stores;
+        for (QOhosBackingStore *store : stores)
+            store->flushPending();
+    });
+    m_flushTimer->start();
+
+    // Bound the backlog: if the viewer cannot keep up, drop frames and
+    // repaint the whole window once the socket drains, instead of queueing
+    // stale pixels (which shows up as delayed clicks).
+    m_drainTimer = new QTimer(qApp);
+    m_drainTimer->setInterval(50);
+    QObject::connect(m_drainTimer, &QTimer::timeout, qApp, [this]() {
+        if (!m_socket)
+            return;
+        if (m_socket->bytesToWrite() < (2 << 20) && m_droppedFrames) {
+            m_droppedFrames = false;
+            if (m_window) {
+                QWindowSystemInterface::handleExposeEvent(m_window,
+                                                          QRegion(m_window->geometry()));
+                QWindowSystemInterface::flushWindowSystemEvents();
+            }
+        }
+    });
+    m_drainTimer->start();
+    qInfo("ohos QPA: connected to viewer on port %d, screen %dx%d", m_port,
+          m_screen->geometry().width(), m_screen->geometry().height());
+}
+
+bool QOhosIntegration::hasCapability(Capability cap) const
+{
+    if (cap == RasterGLSurface)
+        return false;
+    return QPlatformIntegration::hasCapability(cap);
+}
+
+QPlatformWindow *QOhosIntegration::createPlatformWindow(QWindow *window) const
+{
+    QOhosIntegration *self = const_cast<QOhosIntegration *>(this);
+    self->m_windows.append(QPointer<QWindow>(window));
+    if (!self->m_window)
+        self->m_window = window;
+    return new QOhosWindow(window, m_screen);
+}
+
+QPlatformBackingStore *QOhosIntegration::createPlatformBackingStore(QWindow *window) const
+{
+    QOhosIntegration *self = const_cast<QOhosIntegration *>(this);
+    QOhosBackingStore *store = new QOhosBackingStore(window, self);
+    self->m_stores.append(store);
+    return store;
+}
+
+QAbstractEventDispatcher *QOhosIntegration::createEventDispatcher() const
+{
+    return new QEventDispatcherUNIX;
+}
+
+QPlatformFontDatabase *QOhosIntegration::fontDatabase() const
+{
+    static QFreeTypeFontDatabase *db = nullptr;
+    if (!db)
+        db = new QFreeTypeFontDatabase;
+    return db;
+}
+
+int QOhosIntegration::screenWidth() const
+{
+    return m_screen ? m_screen->geometry().width() : 0;
+}
+
+int QOhosIntegration::screenHeight() const
+{
+    return m_screen ? m_screen->geometry().height() : 0;
+}
+
+void QOhosIntegration::sendMessage(const QByteArray &message)
+{
+    if (!m_socket || m_socket->state() != QAbstractSocket::ConnectedState)
+        return;
+    m_socket->write(message);
+    m_socket->flush();
+}
+
+void QOhosIntegration::sendFrame(int x, int y, int w, int h, const uchar *data, int stride)
+{
+    if (!m_socket || m_socket->state() != QAbstractSocket::ConnectedState)
+        return;
+    if (w <= 0 || h <= 0 || w > 65535 || h > 65535)
+        return;
+    if (!m_screen)
+        return;
+    if (m_socket->bytesToWrite() > (12 << 20)) {
+        m_droppedFrames = true;
+        return;
+    }
+    const QRect screenRect = m_screen->geometry();
+    if (x < 0 || y < 0 || x >= screenRect.width() || y >= screenRect.height())
+        return;
+    w = qMin(w, screenRect.width() - x);
+    h = qMin(h, screenRect.height() - y);
+    const int fullW = screenRect.width();
+    const int fullH = screenRect.height();
+    QByteArray payload;
+    payload.resize(16 + w * h * 4);
+    char *p = payload.data();
+    const quint32 fw = quint32(fullW);
+    const quint32 fh = quint32(fullH);
+    const quint16 rx = quint16(x);
+    const quint16 ry = quint16(y);
+    const quint16 rw = quint16(w);
+    const quint16 rh = quint16(h);
+    memcpy(p, &fw, 4);
+    memcpy(p + 4, &fh, 4);
+    memcpy(p + 8, &rx, 2);
+    memcpy(p + 10, &ry, 2);
+    memcpy(p + 12, &rw, 2);
+    memcpy(p + 14, &rh, 2);
+    char *out = p + 16;
+    const int rowBytes = w * 4;
+    for (int row = 0; row < h; ++row) {
+        memcpy(out + row * rowBytes, data + qint64(row) * stride, size_t(rowBytes));
+    }
+    sendMessage(envelope(MsgFrame, payload));
+}
+
+void QOhosIntegration::onReadyRead()
+{
+    if (!m_socket)
+        return;
+    m_buffer.append(m_socket->readAll());
+    while (m_buffer.size() >= 5) {
+        const quint8 type = quint8(m_buffer.at(0));
+        quint32 len = 0;
+        memcpy(&len, m_buffer.constData() + 1, 4);
+        if (quint32(m_buffer.size()) < 5 + len)
+            break;
+        const QByteArray payload = m_buffer.mid(5, int(len));
+        m_buffer.remove(0, int(5 + len));
+        handleMessage(type, payload);
+    }
+}
+
+QWindow *QOhosIntegration::targetWindow(const QPointF &globalPos)
+{
+    if (QWindow *focus = QGuiApplication::focusWindow()) {
+        if (m_windows.contains(QPointer<QWindow>(focus)) && focus->isVisible())
+            return focus;
+    }
+    for (int i = m_windows.size() - 1; i >= 0; --i) {
+        QWindow *w = m_windows.at(i);
+        if (w && w->isVisible() && w->geometry().contains(globalPos.toPoint()))
+            return w;
+    }
+    for (int i = m_windows.size() - 1; i >= 0; --i) {
+        QWindow *w = m_windows.at(i);
+        if (w && w->isVisible())
+            return w;
+    }
+    return m_window;
+}
+
+void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
+{
+    if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))
+        qInfo("ohos QPA: message %c len %d", char(type), payload.size());
+    if (type == MsgHello) {
+        handleHello(payload);
+        return;
+    }
+    const ulong timestamp = ulong(QDateTime::currentMSecsSinceEpoch());
+    if (type == MsgMouseMove && payload.size() >= 4) {
+        qint16 x = 0;
+        qint16 y = 0;
+        memcpy(&x, payload.constData(), 2);
+        memcpy(&y, payload.constData() + 2, 2);
+        const QPointF global(x * m_scaleX, y * m_scaleY);
+        QWindow *target = targetWindow(global);
+        if (!target)
+            return;
+        const QPointF local = global - QPointF(target->geometry().topLeft());
+        m_lastPos = global;
+        if (target != m_lastTarget) {
+            if (m_lastTarget)
+                QWindowSystemInterface::handleLeaveEvent(m_lastTarget);
+            QWindowSystemInterface::handleEnterEvent(target, local, global);
+            m_lastTarget = target;
+        }
+        QWindowSystemInterface::handleMouseEvent(target, local, global, m_buttons,
+                                                 Qt::NoButton, QEvent::MouseMove);
+    } else if (type == MsgMouseButton && payload.size() >= 6) {
+        const int button = quint8(payload.at(0));
+        const bool pressed = payload.at(1) != 0;
+        qint16 x = 0;
+        qint16 y = 0;
+        memcpy(&x, payload.constData() + 2, 2);
+        memcpy(&y, payload.constData() + 4, 2);
+        const QPointF global(x * m_scaleX, y * m_scaleY);
+        QWindow *target = targetWindow(global);
+        if (!target)
+            return;
+        const QPointF local = global - QPointF(target->geometry().topLeft());
+        const Qt::MouseButton qtButton = toMouseButton(button);
+        if (pressed)
+            m_buttons |= qtButton;
+        else
+            m_buttons &= ~qtButton;
+        if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))
+            qInfo("ohos QPA: click btn=%d pressed=%d local=%.1f,%.1f target=%s focus=%s", button,
+                  int(pressed), local.x(), local.y(),
+                  target == m_window ? "main" : "popup",
+                  QGuiApplication::focusWindow() == target ? "yes" : "no");
+        QWindowSystemInterface::handleMouseEvent(target, local, global, m_buttons,
+                                                 pressed ? qtButton : Qt::NoButton,
+                                                 pressed ? QEvent::MouseButtonPress
+                                                         : QEvent::MouseButtonRelease);
+    } else if (type == MsgMouseWheel && payload.size() >= 4) {
+        qint16 dx = 0;
+        qint16 dy = 0;
+        memcpy(&dx, payload.constData(), 2);
+        memcpy(&dy, payload.constData() + 2, 2);
+        QWindow *target = targetWindow(m_lastPos);
+        if (!target)
+            return;
+        const QPointF local = m_lastPos - QPointF(target->geometry().topLeft());
+        QWindowSystemInterface::handleWheelEvent(target, local, m_lastPos, QPoint(),
+                                                 QPoint(int(dx) * 120, int(dy) * 120),
+                                                 Qt::NoModifier, Qt::ScrollUpdate);
+    } else if (type == MsgKey && payload.size() >= 8) {
+        quint16 code = 0;
+        memcpy(&code, payload.constData(), 2);
+        const bool pressed = payload.at(2) != 0;
+        const int mods = quint8(payload.at(3));
+        quint32 codepoint = 0;
+        memcpy(&codepoint, payload.constData() + 4, 4);
+        QWindow *target = QGuiApplication::focusWindow() ? QGuiApplication::focusWindow()
+                                                         : m_window;
+        if (!target)
+            return;
+        const int key = toQtKey(code, nullptr);
+        if (key == 0 && !pressed)
+            return;
+        QString text;
+        if (pressed && codepoint > 0 && codepoint < 0x110000)
+            text = QString::fromUcs4(&codepoint, 1);
+        if (key == 0 && text.isEmpty())
+            return;
+        QWindowSystemInterface::handleKeyEvent(target, timestamp,
+                                              pressed ? QEvent::KeyPress : QEvent::KeyRelease,
+                                              key, toModifiers(mods), text);
+    } else if (type == MsgClose) {
+        qInfo("ohos QPA: viewer closed the window, quitting");
+        QCoreApplication::quit();
+    }
+
+    QWindowSystemInterface::flushWindowSystemEvents();
+}
+
+void QOhosIntegration::handleHello(const QByteArray &payload)
+{
+    if (payload.size() < 16)
+        return;
+    quint32 pxW = 0;
+    quint32 pxH = 0;
+    quint32 vpW = 0;
+    quint32 vpH = 0;
+    memcpy(&pxW, payload.constData(), 4);
+    memcpy(&pxH, payload.constData() + 4, 4);
+    memcpy(&vpW, payload.constData() + 8, 4);
+    memcpy(&vpH, payload.constData() + 12, 4);
+    if (pxW == 0 || pxH == 0)
+        return;
+    m_scaleX = (vpW > 0) ? double(pxW) / double(vpW) : 1.0;
+    m_scaleY = (vpH > 0) ? double(pxH) / double(vpH) : 1.0;
+    if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))
+        qInfo("ohos QPA: hello px=%ux%u vp=%ux%u scale=%.3f,%.3f", pxW, pxH, vpW, vpH,
+              m_scaleX, m_scaleY);
+    const QRect geometry(0, 0, int(pxW), int(pxH));
+    if (!m_screen) {
+        m_screen = new QOhosScreen(geometry);
+        return;
+    }
+    if (m_screen->geometry() == geometry)
+        return;
+    m_screen->setGeometry(geometry);
+    if (QScreen *qs = m_screen->screen())
+        QWindowSystemInterface::handleScreenGeometryChange(qs, geometry, geometry);
+    if (m_window) {
+        m_window->setGeometry(geometry);
+        QWindowSystemInterface::handleExposeEvent(m_window, QRegion(geometry));
+        QWindowSystemInterface::flushWindowSystemEvents();
+    }
+}

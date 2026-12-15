@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "OpenROAD GUI viewer"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Displays the OpenROAD GUI in a native window"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "OpenROADViewer"
+    }
+  ]
+}

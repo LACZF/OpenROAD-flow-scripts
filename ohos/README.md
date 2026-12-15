@@ -1,0 +1,103 @@
+# HarmonyOS GUI host
+
+The OpenROAD GUI is a Qt 5 (raster) application.  HarmonyOS PC does not let a
+shell process create native windows (no `/dev/fb0`, no DRM master, no X11 or
+Wayland, and windows belong to abilities), so the GUI is displayed by a small
+ArkUI ability that owns a real window and renders pixels streamed from
+`openroad`.
+
+```
+┌──────────────────────────┐   TCP 127.0.0.1:45678   ┌───────────────────────────┐
+│ openroad (shell process) │ ──────────────────────> │ OpenROADViewer (hap)      │
+│  Qt5 + "ohos" QPA plugin │ <────────────────────── │  ArkUI window + PixelMap  │
+└──────────────────────────┘   input (mouse/key/wheel) └──────────────────────────┘
+```
+
+* `qpa-ohos/` – the Qt platform plugin `libqohos.so`.  It connects to the
+  viewer, reports the window size, renders the backing store into the viewer as
+  dirty rectangles, and injects the viewer's mouse/keyboard/wheel events into
+  Qt as window system events.  Popups (menus, dialogs) are offset by their
+  window position and composited into the same framebuffer.
+* `OpenROADViewer/` – the ability (`com.openroad.viewer`).  It listens on
+  loopback, keeps a `PixelMap` the size of the OpenROAD screen, applies the
+  received rectangles with `writePixelsFromAreaSync`, and forwards input.  A
+  full-screen, header-less window is used.
+
+## Wire protocol
+
+Every message is `[u8 type][u32 little-endian payload length][payload]`.
+
+| Type | Direction | Payload |
+| ---- | --------- | ------- |
+| `H`  | viewer → openroad | `u32 pxW, u32 pxH, u32 vpW, u32 vpH` – window size in pixels and vp; resent on resize |
+| `F`  | openroad → viewer | `u32 screenW, u32 screenH, u16 x, u16 y, u16 w, u16 h` + `w*h*4` BGRA pixels |
+| `M`  | viewer → openroad | `i16 x, i16 y` |
+| `B`  | viewer → openroad | `u8 button (1 left, 2 right, 3 middle), u8 pressed, i16 x, i16 y` |
+| `W`  | viewer → openroad | `i16 dx, i16 dy` (wheel steps) |
+| `K`  | viewer → openroad | `u16 ohosKeyCode, u8 pressed, u8 mods (1 shift, 2 ctrl, 4 alt, 8 meta), u32 codepoint` |
+| `C`  | viewer → openroad | empty – window closed, quit |
+
+Pointer coordinates and sizes are in vp; the plugin scales them by
+`px / vp`.
+
+## Build
+
+```sh
+make ohos-qpa        # build + install libqohos.so into QT5_PREFIX
+make ohos-viewer     # build the hap (needs devecocli on PATH)
+```
+
+`make ohos` builds both.  Then reinstall OpenROAD if the GUI sources changed
+(`make openroad`).
+
+## Install and run the viewer
+
+The hap must be installed on the same machine.  hdc requires the local target,
+which means developer options → wireless debugging:
+
+1. Settings → System → Developer options → Wireless debugging (On).  Note the
+   port shown there.
+2. `devecocli signature generate` once (needs `devecocli auth login`), then
+   `devecocli run --device local` from `ohos/OpenROADViewer`
+   (or `hdc tconn 127.0.0.1:<port>` first and `devecocli run --skip-build`).
+
+The native OpenROADViewer window is the default display channel on
+HarmonyOS.  Start `openroad -gui` (or `make gui`) and it launches the viewer
+ability when nothing is listening on the viewer port.  Set
+`OPENROAD_USE_VIEWER=0` to use VNC instead: the GUI then runs as a VNC server
+on the first free port from 5900.
+
+## Environment variables
+
+| Variable | Meaning |
+| -------- | ------- |
+| `OPENROAD_VIEWER_PORT` | loopback port used by the viewer (default `45678`) |
+| `OPENROAD_VIEWER_BUNDLE` / `OPENROAD_VIEWER_ABILITY` | ability launched on startup |
+| `OPENROAD_USE_VIEWER` | set to `0` to use VNC instead of the native viewer (default: native viewer) |
+| `OPENROAD_VNC_VIEWER_BUNDLE` / `OPENROAD_VNC_VIEWER_ABILITY` | VNC viewer app launched together with the VNC server (`--ps host 127.0.0.1 --ps port <port>`) |
+| `OPENROAD_GUI_SIZE` | VNC framebuffer size, `WIDTHxHEIGHT` (default `3120x2080`) |
+| `QT_QPA_PLATFORM` | bypass all of the above (e.g. `ohos`, `vnc:size=...:port=...`) |
+| `OPENROAD_VIEWER_FPS` | frame rate sent to the viewer (default `30`) |
+| `OPENROAD_QPA_DEBUG` | print incoming message types from the plugin |
+
+## Performance notes
+
+* Repaints are coalesced: the plugin accumulates dirty regions and sends the
+  current backing-store content at `OPENROAD_VIEWER_FPS` (30 by default), so
+  intermediate frames are never transmitted.
+* The viewer keeps a grid of 512x512 tiles; a dirty rectangle only re-uploads
+  the tiles it touches.
+* Pixel data is parsed from the socket buffer in place (no per-frame copies).
+* If the socket backlog exceeds 12 MB the plugin drops frames and repaints the
+  whole window once the queue drains.
+* Mouse-move events are throttled to ~60 Hz on the viewer side.
+
+## Limitations
+
+* Software rendering: the GUI image is copied into the ArkUI `PixelMap`, no
+  GPU composition.  Fine for the raster GUI, but the 3D viewer needs OpenGL and
+  is disabled (`-GPU` build).
+* Fonts come from `QT_QPA_FONTDIR` (default `/system/fonts`).
+* Key mapping covers modifiers, arrows, Tab/Enter/Esc/Backspace/Delete,
+  Home/End, Page Up/Down, F1–F12; other keys are delivered as text.
+* Closing the viewer window quits `openroad -gui`.

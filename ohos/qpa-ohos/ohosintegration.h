@@ -1,0 +1,125 @@
+#pragma once
+
+#include <qpa/qplatformintegration.h>
+#include <qpa/qplatformscreen.h>
+#include <qpa/qplatformwindow.h>
+#include <qpa/qplatformbackingstore.h>
+#include <qpa/qplatformfontdatabase.h>
+#include <QtCore/QByteArray>
+#include <QtCore/QRect>
+#include <QtCore/QStringList>
+#include <QtGui/QImage>
+#include <QtGui/QWindow>
+#include <QtNetwork/QTcpSocket>
+#include <QtCore/QTimer>
+#include <QtCore/QPointer>
+#include <QtCore/QList>
+
+class QOhosIntegration;
+
+class QOhosScreen : public QPlatformScreen
+{
+public:
+    explicit QOhosScreen(const QRect &geometry);
+    QRect geometry() const override { return m_geometry; }
+    int depth() const override { return 32; }
+    QImage::Format format() const override { return QImage::Format_ARGB32_Premultiplied; }
+    QSizeF physicalSize() const override
+    {
+        return QSizeF(m_geometry.size()) / qreal(96.0) * qreal(25.4);
+    }
+    QDpi logicalDpi() const override { return QDpi(96, 96); }
+    qreal devicePixelRatio() const override { return 1.0; }
+    qreal refreshRate() const override { return 60.0; }
+    QString name() const override { return QStringLiteral("ohos"); }
+    QPlatformCursor *cursor() const override { return nullptr; }
+    void setGeometry(const QRect &geometry) { m_geometry = geometry; }
+
+private:
+    QRect m_geometry;
+};
+
+class QOhosWindow : public QPlatformWindow
+{
+public:
+    QOhosWindow(QWindow *window, QOhosScreen *screen);
+    void setGeometry(const QRect &rect) override;
+    QRect geometry() const override { return m_geometry; }
+    void setVisible(bool visible) override;
+
+    void setWindowState(Qt::WindowStates state) override;
+    void requestActivateWindow() override;
+    bool setKeyboardGrabEnabled(bool grab) override { Q_UNUSED(grab) return true; }
+    bool setMouseGrabEnabled(bool grab) override { Q_UNUSED(grab) return true; }
+    void raise() override {}
+    void setWindowTitle(const QString &title) override { Q_UNUSED(title) }
+    WId winId() const override { return WId(this); }
+
+private:
+    QOhosScreen *m_screen = nullptr;
+    QRect m_geometry;
+    Qt::WindowStates m_state;
+    bool m_visible = false;
+};
+
+class QOhosBackingStore : public QPlatformBackingStore
+{
+public:
+    QOhosBackingStore(QWindow *window, QOhosIntegration *integration);
+    ~QOhosBackingStore() override;
+    QPaintDevice *paintDevice() override;
+    void flush(QWindow *window, const QRegion &region, const QPoint &offset) override;
+    void resize(const QSize &size, const QRegion &staticContents) override;
+    void flushPending();
+
+private:
+    QOhosIntegration *m_integration = nullptr;
+    QImage m_image;
+    QRegion m_pending;
+};
+
+class QOhosBackingStore;
+
+class QOhosIntegration : public QPlatformIntegration
+{
+public:
+    explicit QOhosIntegration(const QStringList &parameters);
+    ~QOhosIntegration() override;
+
+    void initialize() override;
+    bool hasCapability(Capability cap) const override;
+    QPlatformWindow *createPlatformWindow(QWindow *window) const override;
+    QPlatformBackingStore *createPlatformBackingStore(QWindow *window) const override;
+    QAbstractEventDispatcher *createEventDispatcher() const override;
+    QPlatformFontDatabase *fontDatabase() const override;
+
+    void sendMessage(const QByteArray &message);
+    void scheduleFlush(QOhosBackingStore *store) { Q_UNUSED(store) }
+    void removeStore(QOhosBackingStore *store) { m_stores.removeAll(store); }
+    void sendFrame(int x, int y, int w, int h, const uchar *data, int stride);
+    int screenWidth() const;
+    int screenHeight() const;
+
+private:
+    void onReadyRead();
+    void handleMessage(quint8 type, const QByteArray &payload);
+    QWindow *targetWindow(const QPointF &globalPos);
+    void handleHello(const QByteArray &payload);
+
+    QTcpSocket *m_socket = nullptr;
+    QOhosScreen *m_screen = nullptr;
+    QByteArray m_buffer;
+    int m_port = 45678;
+    QString m_host = QStringLiteral("127.0.0.1");
+    double m_scaleX = 1.0;
+    double m_scaleY = 1.0;
+    Qt::MouseButtons m_buttons;
+    QPointF m_lastPos;
+    QWindow *m_window = nullptr;
+    QList<QPointer<QWindow>> m_windows;
+    QList<QOhosBackingStore *> m_stores;
+    QWindow *m_lastTarget = nullptr;
+    QTimer *m_drainTimer = nullptr;
+    QTimer *m_flushTimer = nullptr;
+    bool m_droppedFrames = false;
+};

@@ -23,6 +23,18 @@ BREW_PREFIX ?= $(shell command -v brew >/dev/null 2>&1 && brew --prefix)
 # Parallel jobs for compilation.
 BUILD_THREADS ?= $(shell nproc --all 2>/dev/null || echo 4)
 
+# HarmonyOS GUI host: the "ohos" Qt platform plugin and the OpenROADViewer
+# hap that displays the GUI in a native window.
+OHOS_DIR ?= $(CURDIR)/ohos
+OHOS_QPA_DIR ?= $(OHOS_DIR)/qpa-ohos
+OHOS_VIEWER_DIR ?= $(OHOS_DIR)/OpenROADViewer
+# OpenROADViewer hap: product in build-profile.json5 and debug/release mode.
+OHOS_VIEWER_PRODUCT ?= default
+OHOS_VIEWER_BUILD_MODE ?= debug
+OHOS_VIEWER_OUT ?= $(OHOS_VIEWER_DIR)/entry/build/$(OHOS_VIEWER_PRODUCT)/outputs/$(OHOS_VIEWER_PRODUCT)
+DEVECO_CLI ?= $(shell command -v devecocli 2>/dev/null)
+OHOS_LLVM ?= $(BREW_PREFIX)/opt/ohos-sdk/native/llvm/bin
+
 # Flow design; any flow/designs/<platform>/<design>/config.mk works.
 DESIGN_CONFIG ?= ./designs/nangate45/gcd/config.mk
 
@@ -42,8 +54,10 @@ DEPS_INSTALLER = tools/OpenROAD/etc/DependencyInstaller.sh
 OPENROAD_BUILDER = tools/OpenROAD/etc/Build.sh
 
 .PHONY: help all deps deps-base deps-common qt5 tools openroad yosys klayout \
-        flow gui clean clean-flow
+        ohos ohos-qpa ohos-viewer ohos-viewer-clean devecocli-check flow gui clean clean-flow
 .NOTPARALLEL:
+
+OPENROAD_USE_VIEWER ?= 1
 
 # ==============================================================================
 # Help
@@ -60,7 +74,10 @@ help:
 	@echo "  flow          Run the RTL-to-GDS flow for DESIGN_CONFIG"
 	@echo "                (default: nangate45/gcd)."
 	@echo "  gui           Run the flow, then open the final database in the"
-	@echo "                OpenROAD GUI (served over VNC on HarmonyOS)."
+	@echo "                OpenROAD GUI (native OpenROADViewer window on"
+	@echo "                HarmonyOS)."
+	@echo "  ohos          Build the HarmonyOS GUI host: the \"ohos\" Qt"
+	@echo "                platform plugin and the OpenROADViewer hap."
 	@echo "  help          Show this help."
 	@echo ""
 	@echo "Tools (components):"
@@ -81,14 +98,22 @@ help:
 	@echo "  qt5           Qt 5.15.19 (qtbase + qtcharts) into DEPS_PREFIX/qt5."
 	@echo "                Requires the patched source tree in QT5_SRC."
 	@echo ""
+	@echo "HarmonyOS GUI host:"
+	@echo "  ohos          Build both ohos-qpa and ohos-viewer."
+	@echo "  ohos-qpa      Build the \"ohos\" Qt platform plugin and install it"
+	@echo "                into QT5_PREFIX/plugins/platforms."
+	@echo "  ohos-viewer   Build the OpenROADViewer hap (needs devecocli)."
+	@echo "  ohos-viewer-clean  Remove the OpenROADViewer build outputs."
+	@echo ""
 	@echo "Flow targets:"
 	@echo "  flow          Synthesis through routed GDS (yosys -> floorplan ->"
 	@echo "                place -> cts -> route -> finish).  Incremental:"
 	@echo "                completed stages are skipped."
 	@echo "  gui           'flow' + open 6_final.odb in the GUI.  On HarmonyOS"
-	@echo "                the GUI runs as a VNC server on the first free port"
-	@echo "                from 5900; connect any VNC client to this machine"
-	@echo "                to view it.  Blocks until the window is closed."
+	@echo "                the GUI opens in the native OpenROADViewer window"
+	@echo "                by default; set OPENROAD_USE_VIEWER=0 to serve it"
+	@echo "                over VNC on the first free port from 5900 instead."
+	@echo "                Blocks until closed."
 	@echo ""
 	@echo "Housekeeping:"
 	@echo "  clean         Remove the flow results/logs/reports/objects for"
@@ -102,15 +127,19 @@ help:
 	@echo "  DESIGN_CONFIG   Flow design config."
 	@echo ""
 	@echo "GUI runtime variables (export before running openroad -gui):"
-	@echo "  OPENROAD_GUI_SIZE  VNC framebuffer size, WIDTHxHEIGHT"
-	@echo "                     (default: 3120x2080)."
-	@echo "  QT_QPA_PLATFORM    Override the Qt platform plugin entirely."
+	@echo "  OPENROAD_VIEWER_PORT    Loopback port of the OpenROADViewer hap"
+	@echo "                          (default: 45678)."
+	@echo "  OPENROAD_USE_VIEWER     Set to 0 to serve the GUI over VNC instead"
+	@echo "                          of the native OpenROADViewer window."
+	@echo "  OPENROAD_GUI_SIZE       VNC framebuffer size, WIDTHxHEIGHT"
+	@echo "                          (default: 3120x2080)."
+	@echo "  QT_QPA_PLATFORM         Override the Qt platform plugin entirely."
 	@echo ""
 	@echo "Examples:"
 	@echo "  make deps qt5 openroad                 # first build, with GUI"
 	@echo "  make all                               # everything"
 	@echo "  make flow DESIGN_CONFIG=./designs/nangate45/ibex/config.mk"
-	@echo "  make gui                               # flow + GUI over VNC"
+	@echo "  make gui                               # flow + native GUI window"
 	@echo ""
 
 # ==============================================================================
@@ -204,15 +233,51 @@ klayout:
 	  ./tools/klayout
 
 # ==============================================================================
+# HarmonyOS GUI host
+# ==============================================================================
+
+ohos: ohos-qpa ohos-viewer
+
+devecocli-check:
+	@test -n "$(DEVECO_CLI)"
+
+ohos-qpa:
+	cmake -S $(OHOS_QPA_DIR) -B $(OHOS_QPA_DIR)/build \
+	    -DCMAKE_BUILD_TYPE=Release \
+	    -DQt5_DIR=$(QT5_PREFIX)/lib/cmake/Qt5 \
+	    -DQt5FontDatabaseSupport_DIR=$(QT5_PREFIX)/lib/cmake/Qt5FontDatabaseSupport \
+	    -DCMAKE_C_COMPILER=$(OHOS_LLVM)/clang \
+	    -DCMAKE_CXX_COMPILER=$(OHOS_LLVM)/clang++
+	cmake --build $(OHOS_QPA_DIR)/build -j $(BUILD_THREADS)
+	cp -f $(OHOS_QPA_DIR)/build/platforms/libqohos.so $(QT5_PREFIX)/plugins/platforms/
+
+ohos-viewer: devecocli-check
+	cd $(OHOS_VIEWER_DIR) && $(DEVECO_CLI) build --product $(OHOS_VIEWER_PRODUCT) --modules entry@default --build-mode $(OHOS_VIEWER_BUILD_MODE)
+	@echo "[INFO] OpenROADViewer hap:" && ls -1 $(OHOS_VIEWER_OUT)/*.hap
+
+ohos-viewer-clean: devecocli-check
+	cd $(OHOS_VIEWER_DIR) && $(DEVECO_CLI) build clean
+
+# ==============================================================================
 # Flow
 # ==============================================================================
 
 flow:
 	$(MAKE) -C flow DESIGN_CONFIG=$(DESIGN_CONFIG)
 
+# QT_QPA_PLATFORM is exported as "offscreen" by flow/scripts/variables.mk,
+# which would make the GUI invisible.  Pass the caller's value through so an
+# unset variable reaches openroad empty and its own display detection runs.
 gui:
 	$(MAKE) -C flow DESIGN_CONFIG=$(DESIGN_CONFIG)
-	$(MAKE) -C flow DESIGN_CONFIG=$(DESIGN_CONFIG) gui_final
+	$(MAKE) -C flow DESIGN_CONFIG=$(DESIGN_CONFIG) gui_final \
+	    QT_QPA_PLATFORM=$(QT_QPA_PLATFORM) \
+	    OPENROAD_VIEWER_PORT=$(OPENROAD_VIEWER_PORT) \
+	    OPENROAD_USE_VIEWER=$(OPENROAD_USE_VIEWER) \
+	    OPENROAD_VIEWER_FPS=$(OPENROAD_VIEWER_FPS) \
+	    OPENROAD_GUI_SIZE=$(OPENROAD_GUI_SIZE) \
+	    OPENROAD_VNC_VIEWER_BUNDLE=$(OPENROAD_VNC_VIEWER_BUNDLE) \
+	    OPENROAD_VNC_VIEWER_ABILITY=$(OPENROAD_VNC_VIEWER_ABILITY)
 
 clean: clean-flow
 
