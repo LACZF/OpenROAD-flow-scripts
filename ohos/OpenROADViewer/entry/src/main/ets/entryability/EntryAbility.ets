@@ -42,6 +42,17 @@ export default class EntryAbility extends UIAbility {
       }
     }
     AppStorage.setOrCreate('nativePixels', nativePixels);
+    // --ps debug 1 shows an on-screen HUD with the input the viewer receives.
+    let viewerDebug: boolean = false;
+    if (params !== undefined) {
+      const rawDebug: Object | undefined = params['debug'];
+      if (typeof rawDebug === 'number') {
+        viewerDebug = rawDebug !== 0;
+      } else if (typeof rawDebug === 'string') {
+        viewerDebug = rawDebug !== '' && rawDebug !== '0';
+      }
+    }
+    AppStorage.setOrCreate('viewerDebug', viewerDebug);
     let density: number = 1;
     try {
       density = display.getDefaultDisplaySync().densityPixels;

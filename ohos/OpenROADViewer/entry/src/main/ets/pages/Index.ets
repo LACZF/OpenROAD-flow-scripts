@@ -59,6 +59,8 @@ struct Index {
   @StorageLink('density') densityPx: number = 1;
   @StorageLink('nativePixels') nativePixels: boolean = false;
   @StorageLink('viewerPort') viewerPort: number = VIEWER_DEFAULT_PORT;
+  @StorageLink('viewerDebug') viewerDebug: boolean = false;
+  @State debugText: string = '';
   private server: FrameServer = FrameServer.instance();
   private fbW: number = 0;
   private fbH: number = 0;
@@ -83,7 +85,16 @@ struct Index {
   // fingers touched, so the messages carry the ratio since the last event.
   private lastPinchScale: number = 0;
 
+  private trace(line: string): void {
+    if (!this.viewerDebug) {
+      return;
+    }
+    this.debugText = line;
+    hilog.info(0x0000, TAG, '%{public}s', line);
+  }
+
   aboutToAppear(): void {
+    hilog.info(0x0000, TAG, 'viewer up: pinch + tile repaint');
     this.server.setHandlers(
       (r: RectInfo, px: ArrayBuffer, offset: number) => {
         this.applyFrame(r, px, offset);
@@ -300,6 +311,7 @@ struct Index {
   }
 
   private handleMouse(event: MouseEvent): void {
+    this.trace('mouse action=' + event.action + ' ' + event.x + ',' + event.y);
     this.lastX = event.x;
     this.lastY = event.y;
     if (event.action === MouseAction.Move) {
@@ -333,6 +345,8 @@ struct Index {
 
   private handleTouch(event: TouchEvent): void {
     const touches: TouchObject[] = event.touches;
+    this.trace('touch type=' + event.type + ' touches=' + touches.length
+      + ' changed=' + event.changedTouches.length);
     if (touches.length >= 2) {
       const dist: number = this.pinchDistance(touches);
       this.pinchX = (touches[0].x + touches[1].x) / 2;
@@ -396,6 +410,16 @@ struct Index {
       ForEach(this.tiles, (tile: Tile) => {
         TileView({ tile: tile, density: this.fbDensity() })
       }, (tile: Tile) => tile.x + '_' + tile.y + '_' + tile.w + '_' + tile.h)
+
+      if (this.viewerDebug) {
+        Text(this.debugText)
+          .fontSize(12)
+          .fontColor('#00FF00')
+          .backgroundColor('#AA000000')
+          .padding(4)
+          .position({ x: 8, y: 8 })
+          .maxLines(4)
+      }
 
       if (!this.connected) {
         Text(this.status)
