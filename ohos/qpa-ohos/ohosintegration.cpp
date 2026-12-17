@@ -464,6 +464,32 @@ void QOhosIntegration::onReadyRead()
     }
 }
 
+void QOhosIntegration::dismissPopupOutside(const QPointF &globalPos)
+{
+    // There is no window manager to close a popup when the user clicks
+    // elsewhere, and Qt only closes a menu when the click is delivered to it.
+    // Close it first, then let the click go to the window under the point.
+    for (QWindow *window : QGuiApplication::topLevelWindows()) {
+        if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))
+            qInfo("ohos QPA: window type=%d visible=%d geom=%d,%d %dx%d",
+                  int(window->type()), int(window->isVisible()),
+                  window->geometry().x(), window->geometry().y(),
+                  window->geometry().width(), window->geometry().height());
+        if (!window->isVisible() || window->type() != Qt::Popup)
+            continue;
+        if (window->geometry().contains(globalPos.toPoint()))
+            return;
+        const ulong ts = ulong(QDateTime::currentMSecsSinceEpoch());
+        QWindowSystemInterface::handleKeyEvent(window, ts, QEvent::KeyPress,
+                                               Qt::Key_Escape, Qt::NoModifier,
+                                               QString());
+        QWindowSystemInterface::handleKeyEvent(window, ts, QEvent::KeyRelease,
+                                               Qt::Key_Escape, Qt::NoModifier,
+                                               QString());
+        return;
+    }
+}
+
 void QOhosIntegration::ensureTouchDevice()
 {
     if (m_touchDevice)
@@ -535,6 +561,9 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
         memcpy(&x, payload.constData() + 2, 2);
         memcpy(&y, payload.constData() + 4, 2);
         const QPointF global(x * m_scaleX, y * m_scaleY);
+        if (pressed) {
+            dismissPopupOutside(global);
+        }
         QWindow *target = targetWindow(global);
         if (!target)
             return;

@@ -112,6 +112,7 @@ private:
     QWindow *targetWindow(const QPointF &globalPos);
     void handleHello(const QByteArray &payload);
     void ensureTouchDevice();
+    void dismissPopupOutside(const QPointF &globalPos);
 
     QTcpSocket *m_socket = nullptr;
     QOhosScreen *m_screen = nullptr;
