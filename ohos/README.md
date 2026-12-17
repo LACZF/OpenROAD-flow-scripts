@@ -34,11 +34,16 @@ Every message is `[u8 type][u32 little-endian payload length][payload]`.
 | `M`  | viewer → openroad | `i16 x, i16 y` |
 | `B`  | viewer → openroad | `u8 button (1 left, 2 right, 3 middle), u8 pressed, i16 x, i16 y` |
 | `W`  | viewer → openroad | `i16 dx, i16 dy` (wheel steps) |
+| `G`  | viewer → openroad | `u8 phase (0 begin, 1 update, 2 end), i16 x, i16 y, f32 scale` – pinch at (x, y) in vp; `scale` is the distance ratio since the previous event |
 | `K`  | viewer → openroad | `u16 ohosKeyCode, u8 pressed, u8 mods (1 shift, 2 ctrl, 4 alt, 8 meta), u32 codepoint` |
 | `C`  | viewer → openroad | empty – window closed, quit |
 
 Pointer coordinates and sizes are in vp; the plugin scales them by
-`px / vp`.
+`px / vp`.  A two-finger pinch on the touchscreen, and a pinch on the
+touchpad (`AxisEvent.getPinchAxisScaleValue()`), become `G` messages, which
+the plugin turns into Qt zoom native gestures -- the layout view zooms around
+the fingers.  Two-finger scrolling on the touchpad stays a `W` wheel message.
+A VNC client can only send pointer input, so pinch is a viewer-only feature.
 
 ## Build
 

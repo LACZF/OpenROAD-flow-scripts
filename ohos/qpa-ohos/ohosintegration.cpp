@@ -25,6 +25,7 @@ enum MessageType : quint8 {
     MsgMouseMove = 'M',
     MsgMouseButton = 'B',
     MsgMouseWheel = 'W',
+    MsgGesture = 'G',
     MsgKey = 'K',
     MsgClose = 'C'
 };
@@ -457,6 +458,18 @@ void QOhosIntegration::onReadyRead()
     }
 }
 
+void QOhosIntegration::ensureTouchDevice()
+{
+    if (m_touchDevice)
+        return;
+    // Qt only delivers native gesture events from a registered touch device.
+    m_touchDevice = new QTouchDevice;
+    m_touchDevice->setType(QTouchDevice::TouchScreen);
+    m_touchDevice->setName(QStringLiteral("ohos pinch"));
+    m_touchDevice->setCapabilities(QTouchDevice::Position);
+    QWindowSystemInterface::registerTouchDevice(m_touchDevice);
+}
+
 QWindow *QOhosIntegration::targetWindow(const QPointF &globalPos)
 {
     if (QWindow *focus = QGuiApplication::focusWindow()) {
@@ -542,6 +555,33 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
         QWindowSystemInterface::handleWheelEvent(target, local, m_lastPos, QPoint(),
                                                  QPoint(int(dx) * 120, int(dy) * 120),
                                                  Qt::NoModifier, Qt::ScrollUpdate);
+    } else if (type == MsgGesture && payload.size() >= 9) {
+        // Pinch: phase 0/1/2 (begin/update/end) at (x, y) in vp, 'scale' is
+        // the ratio since the previous event.  Qt maps it to a zoom gesture.
+        const int phase = quint8(payload.at(0));
+        qint16 x = 0;
+        qint16 y = 0;
+        float scale = 1.0f;
+        memcpy(&x, payload.constData() + 1, 2);
+        memcpy(&y, payload.constData() + 3, 2);
+        memcpy(&scale, payload.constData() + 5, 4);
+        const QPointF global(x * m_scaleX, y * m_scaleY);
+        QWindow *target = targetWindow(global);
+        if (!target)
+            return;
+        if (phase == 2) {
+            return;
+        }
+        if (phase == 0 || scale <= 0.0f) {
+            return;
+        }
+        ensureTouchDevice();
+        const QPointF local = global - QPointF(target->geometry().topLeft());
+        QPointF localPos = local;
+        QPointF globalPos = global;
+        QWindowSystemInterface::handleGestureEventWithRealValue(
+            target, m_touchDevice, timestamp, Qt::ZoomNativeGesture,
+            qreal(scale) - 1.0, localPos, globalPos);
     } else if (type == MsgKey && payload.size() >= 8) {
         quint16 code = 0;
         memcpy(&code, payload.constData(), 2);

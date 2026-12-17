@@ -194,6 +194,10 @@ export class FrameServer {
     this.send(Bytes.wheel(dx, dy));
   }
 
+  sendGesture(phase: number, xVp: number, yVp: number, scale: number): void {
+    this.send(Bytes.gesture(phase, xVp, yVp, scale));
+  }
+
   sendKey(keyCode: number, pressed: boolean, mods: number, codepoint: number): void {
     this.send(Bytes.key(keyCode, pressed, mods, codepoint));
   }

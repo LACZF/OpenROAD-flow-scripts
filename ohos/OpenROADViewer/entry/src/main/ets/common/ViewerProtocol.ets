@@ -6,6 +6,7 @@ export class MsgType {
   static readonly MOUSE_MOVE: number = 0x4D;
   static readonly MOUSE_BUTTON: number = 0x42;
   static readonly MOUSE_WHEEL: number = 0x57;
+  static readonly GESTURE: number = 0x47;
   static readonly KEY: number = 0x4B;
   static readonly CLOSE: number = 0x43;
 }
@@ -73,6 +74,18 @@ export class Bytes {
     dv.setUint8(3, mods);
     dv.setUint32(4, codepoint, true);
     return Bytes.envelope(MsgType.KEY, p);
+  }
+
+  // Pinch/zoom gesture: phase 0 = begin, 1 = update, 2 = end.  'scale' is the
+  // ratio since the previous event (1 = no change).
+  static gesture(phase: number, xVp: number, yVp: number, scale: number): ArrayBuffer {
+    const p: ArrayBuffer = new ArrayBuffer(9);
+    const dv: DataView = new DataView(p);
+    dv.setUint8(0, phase);
+    dv.setInt16(1, xVp, true);
+    dv.setInt16(3, yVp, true);
+    dv.setFloat32(5, scale, true);
+    return Bytes.envelope(MsgType.GESTURE, p);
   }
 
   static close(): ArrayBuffer {

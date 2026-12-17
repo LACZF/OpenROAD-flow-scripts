@@ -67,6 +67,17 @@ struct Index {
   private lastX: number = 0;
   private lastY: number = 0;
   private lastMoveMs: number = 0;
+  // Two-finger pinch on the touchscreen: once a second finger lands, touch
+  // events drive a zoom gesture instead of emulated mouse events until every
+  // finger is up again.
+  private pinchActive: boolean = false;
+  private pinchLastDist: number = 0;
+  private pinchX: number = 0;
+  private pinchY: number = 0;
+  private touchMouseDown: boolean = false;
+  // Touchpad pinch: getPinchAxisScaleValue() is the distance ratio since the
+  // fingers touched, so the messages carry the ratio since the last event.
+  private lastPinchScale: number = 0;
 
   aboutToAppear(): void {
     this.server.setHandlers(
@@ -296,17 +307,62 @@ struct Index {
     }
   }
 
+  private pinchDistance(touches: TouchObject[]): number {
+    if (touches.length < 2) {
+      return 0;
+    }
+    const dx: number = touches[0].x - touches[1].x;
+    const dy: number = touches[0].y - touches[1].y;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
   private handleTouch(event: TouchEvent): void {
-    if (event.touches.length === 0) {
+    const touches: TouchObject[] = event.touches;
+    if (touches.length >= 2) {
+      const dist: number = this.pinchDistance(touches);
+      this.pinchX = (touches[0].x + touches[1].x) / 2;
+      this.pinchY = (touches[0].y + touches[1].y) / 2;
+      if (!this.pinchActive) {
+        // A second finger landed: stop emulating a left-button drag.
+        this.pinchActive = true;
+        this.pinchLastDist = dist;
+        if (this.touchMouseDown) {
+          this.touchMouseDown = false;
+          this.server.sendMouseButton(1, false, this.pinchX, this.pinchY);
+        }
+        this.server.sendGesture(0, this.pinchX, this.pinchY, 1);
+      } else if (dist > 0 && this.pinchLastDist > 0) {
+        const ratio: number = dist / this.pinchLastDist;
+        this.pinchLastDist = dist;
+        if (Math.abs(ratio - 1) > 0.002) {
+          this.server.sendGesture(1, this.pinchX, this.pinchY, ratio);
+        }
+      }
       return;
     }
-    const t: TouchObject = event.touches[0];
+    if (this.pinchActive) {
+      if (touches.length === 0 || event.type === TouchType.Up
+          || event.type === TouchType.Cancel) {
+        this.pinchActive = false;
+        this.pinchLastDist = 0;
+        this.server.sendGesture(2, this.pinchX, this.pinchY, 1);
+      }
+      return;
+    }
+    if (touches.length === 0) {
+      return;
+    }
+    const t: TouchObject = touches[0];
     if (event.type === TouchType.Down) {
+      this.touchMouseDown = true;
       this.server.sendMouseButton(1, true, t.x, t.y);
     } else if (event.type === TouchType.Move) {
       this.server.sendMouseMove(t.x, t.y);
-    } else if (event.type === TouchType.Up) {
-      this.server.sendMouseButton(1, false, t.x, t.y);
+    } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      if (this.touchMouseDown) {
+        this.touchMouseDown = false;
+        this.server.sendMouseButton(1, false, t.x, t.y);
+      }
     }
   }
 
@@ -339,6 +395,27 @@ struct Index {
       this.handleTouch(event);
     })
     .onAxisEvent((event: AxisEvent) => {
+      // A touchpad pinch arrives as a pinch axis event; a two-finger scroll
+      // arrives as scroll steps and is forwarded as a wheel.
+      const pinch: number = event.getPinchAxisScaleValue();
+      if (pinch > 0) {
+        if (event.action === AxisAction.BEGIN || this.lastPinchScale <= 0) {
+          this.lastPinchScale = pinch;
+          this.server.sendGesture(0, event.x, event.y, 1);
+          return;
+        }
+        if (event.action === AxisAction.END || event.action === AxisAction.CANCEL) {
+          this.lastPinchScale = 0;
+          this.server.sendGesture(2, event.x, event.y, 1);
+          return;
+        }
+        const ratio: number = pinch / this.lastPinchScale;
+        this.lastPinchScale = pinch;
+        if (Math.abs(ratio - 1) > 0.002) {
+          this.server.sendGesture(1, event.x, event.y, ratio);
+        }
+        return;
+      }
       const s: number | undefined = event.scrollStep;
       if (s !== undefined && s !== 0) {
         this.server.sendWheel(0, s);

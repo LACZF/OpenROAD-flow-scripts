@@ -9,6 +9,7 @@
 #include <QtCore/QRect>
 #include <QtCore/QStringList>
 #include <QtGui/QImage>
+#include <QtGui/QTouchDevice>
 #include <QtGui/QWindow>
 #include <QtNetwork/QTcpSocket>
 #include <QtCore/QTimer>
@@ -109,6 +110,7 @@ private:
     void handleMessage(quint8 type, const QByteArray &payload);
     QWindow *targetWindow(const QPointF &globalPos);
     void handleHello(const QByteArray &payload);
+    void ensureTouchDevice();
 
     QTcpSocket *m_socket = nullptr;
     QOhosScreen *m_screen = nullptr;
@@ -124,4 +126,5 @@ private:
     QList<QOhosBackingStore *> m_stores;
     QWindow *m_lastTarget = nullptr;
     QTimer *m_flushTimer = nullptr;
+    QTouchDevice *m_touchDevice = nullptr;
 };
