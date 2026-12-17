@@ -74,6 +74,14 @@ export default class EntryAbility extends UIAbility {
     mainWindow.setWindowKeepScreenOn(true).catch((err: BusinessError) => {
       hilog.warn(DOMAIN, TAG, 'setWindowKeepScreenOn %{public}d', err.code);
     });
+    // The window opens at its default size otherwise, and the GUI is laid out
+    // for that smaller frame.
+    try {
+      mainWindow.maximize();
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'maximize %{public}d', e.code);
+    }
     try {
       mainWindow.setWindowDecorVisible(false);
     } catch (err) {
