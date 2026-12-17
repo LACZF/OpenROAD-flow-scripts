@@ -11,6 +11,10 @@ const TILE_PX: number = 512;
 @Observed
 class Tile {
   px: image.PixelMap | undefined = undefined;
+  // CPU copy of the tile: Image does not redraw a PixelMap whose contents
+  // changed in place, so a fresh PixelMap is built from this buffer.
+  buf: Uint8Array | undefined = undefined;
+  opts: image.InitializationOptions | undefined = undefined;
   version: number = 0;
   dirty: boolean = false;
   x: number = 0;
@@ -157,8 +161,10 @@ struct Index {
         tile.y = y;
         tile.w = tw;
         tile.h = th;
+        tile.buf = new Uint8Array(tw * th * 4);
+        tile.opts = opts;
         try {
-          tile.px = image.createPixelMapSync(new ArrayBuffer(tw * th * 4), opts);
+          tile.px = image.createPixelMapSync(tile.buf.buffer as ArrayBuffer, opts);
         } catch (e) {
           const err: BusinessError = e as BusinessError;
           hilog.error(0x0000, TAG, 'createPixelMap failed %{public}d %{public}s', err.code, err.message);
@@ -182,9 +188,11 @@ struct Index {
       this.buildTiles(r.fullW, r.fullH);
     }
     const stride: number = r.w * 4;
+    const src: Uint8Array = new Uint8Array(px, offset, r.w * r.h * 4);
     for (let i = 0; i < this.tiles.length; i++) {
       const tile: Tile = this.tiles[i];
-      if (tile.px === undefined) {
+      const buf: Uint8Array | undefined = tile.buf;
+      if (buf === undefined) {
         continue;
       }
       const ix: number = Math.max(r.x, tile.x);
@@ -194,21 +202,16 @@ struct Index {
       if (ex <= ix || ey <= iy) {
         continue;
       }
-      const sx: number = ix - r.x;
-      const sy: number = iy - r.y;
-      const area: image.PositionArea = {
-        pixels: px,
-        offset: offset + sy * stride + sx * 4,
-        stride: stride,
-        region: { size: { width: ex - ix, height: ey - iy }, x: ix - tile.x, y: iy - tile.y }
-      };
-      try {
-        tile.px.writePixelsFromAreaSync(area);
-        tile.dirty = true;
-      } catch (e) {
-        const err: BusinessError = e as BusinessError;
-        hilog.error(0x0000, TAG, 'writePixels failed %{public}d %{public}s', err.code, err.message);
+      const rowBytes: number = (ex - ix) * 4;
+      const srcX: number = (ix - r.x) * 4;
+      const dstStride: number = tile.w * 4;
+      const dstX: number = (ix - tile.x) * 4;
+      for (let row = 0; row < ey - iy; row++) {
+        const from: number = (iy - r.y + row) * stride + srcX;
+        const to: number = (iy - tile.y + row) * dstStride + dstX;
+        buf.set(src.subarray(from, from + rowBytes), to);
       }
+      tile.dirty = true;
     }
   }
 
@@ -226,6 +229,18 @@ struct Index {
         const tile: Tile = this.tiles[i];
         if (tile.dirty) {
           tile.dirty = false;
+          if (tile.buf !== undefined && tile.opts !== undefined) {
+            try {
+              // Image does not repaint a PixelMap modified in place: replace it
+              // with one built from the updated tile buffer.
+              tile.px = image.createPixelMapSync(tile.buf.buffer as ArrayBuffer,
+                tile.opts);
+            } catch (e) {
+              const err: BusinessError = e as BusinessError;
+              hilog.error(0x0000, TAG, 'createPixelMap failed %{public}d %{public}s',
+                err.code, err.message);
+            }
+          }
           tile.version = tile.version + 1;
         }
       }
