@@ -382,13 +382,18 @@ void QOhosIntegration::sendMessage(const QByteArray &message)
     m_socket->flush();
 }
 
-bool QOhosIntegration::readyForSnapshot() const
+bool QOhosIntegration::readyForSnapshot()
 {
     if (!m_socket || m_socket->state() != QAbstractSocket::ConnectedState)
         return false;
     // Below this the kernel has accepted nearly all of the previous snapshot;
     // anything above means the viewer is still behind.
-    return m_socket->bytesToWrite() < (1 << 20);
+    if (m_socket->bytesToWrite() < (1 << 20))
+        return true;
+    // A viewer that never drains must not freeze the screen for good: send the
+    // accumulated region anyway once the stream has been idle for a while.
+    return m_lastFrameMs > 0
+           && QDateTime::currentMSecsSinceEpoch() - m_lastFrameMs > 250;
 }
 
 void QOhosIntegration::sendFrame(int x, int y, int w, int h, const uchar *data, int stride)
@@ -439,6 +444,7 @@ void QOhosIntegration::sendFrame(int x, int y, int w, int h, const uchar *data, 
         m_socket->write(rows);
     }
     m_socket->flush();
+    m_lastFrameMs = QDateTime::currentMSecsSinceEpoch();
 }
 
 void QOhosIntegration::onReadyRead()

@@ -100,8 +100,9 @@ public:
     void sendFrame(int x, int y, int w, int h, const uchar *data, int stride);
     // True when the previous snapshot has (almost) left the socket, i.e. the
     // viewer has consumed it.  Sending earlier only queues stale pixels and
-    // adds input-to-display latency.
-    bool readyForSnapshot() const;
+    // adds input-to-display latency, but the stream must never stall: after
+    // 250 ms the accumulated region is sent even if the socket is still busy.
+    bool readyForSnapshot();
     int screenWidth() const;
     int screenHeight() const;
 
@@ -127,4 +128,5 @@ private:
     QWindow *m_lastTarget = nullptr;
     QTimer *m_flushTimer = nullptr;
     QTouchDevice *m_touchDevice = nullptr;
+    qint64 m_lastFrameMs = 0;
 };
