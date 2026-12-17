@@ -341,6 +341,8 @@ struct Index {
       return;
     }
     if (this.pinchActive) {
+      // 'touches' can already be empty when the last finger lifts, so the end
+      // of the gesture is driven by the event type as well.
       if (touches.length === 0 || event.type === TouchType.Up
           || event.type === TouchType.Cancel) {
         this.pinchActive = false;
@@ -349,10 +351,18 @@ struct Index {
       }
       return;
     }
-    if (touches.length === 0) {
+    // A single finger drives the mouse.  The finger that triggered the event is
+    // in changedTouches; 'touches' is empty on the last Up, and returning early
+    // there would leave the emulated button pressed for good.
+    let t: TouchObject | undefined = undefined;
+    if (event.changedTouches.length > 0) {
+      t = event.changedTouches[0];
+    } else if (touches.length > 0) {
+      t = touches[0];
+    }
+    if (t === undefined) {
       return;
     }
-    const t: TouchObject = touches[0];
     if (event.type === TouchType.Down) {
       this.touchMouseDown = true;
       this.server.sendMouseButton(1, true, t.x, t.y);
