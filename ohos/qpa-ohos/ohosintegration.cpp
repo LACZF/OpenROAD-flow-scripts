@@ -478,14 +478,18 @@ void QOhosIntegration::ensureTouchDevice()
 
 QWindow *QOhosIntegration::targetWindow(const QPointF &globalPos)
 {
-    if (QWindow *focus = QGuiApplication::focusWindow()) {
-        if (m_windows.contains(QPointer<QWindow>(focus)) && focus->isVisible())
-            return focus;
-    }
+    // The window under the point, topmost first.  The focused window is only a
+    // fallback: an open popup keeps the focus, and routing a click outside it
+    // to the popup made menus impossible to close (every click was swallowed
+    // with coordinates outside the popup).
     for (int i = m_windows.size() - 1; i >= 0; --i) {
         QWindow *w = m_windows.at(i);
         if (w && w->isVisible() && w->geometry().contains(globalPos.toPoint()))
             return w;
+    }
+    if (QWindow *focus = QGuiApplication::focusWindow()) {
+        if (m_windows.contains(QPointer<QWindow>(focus)) && focus->isVisible())
+            return focus;
     }
     for (int i = m_windows.size() - 1; i >= 0; --i) {
         QWindow *w = m_windows.at(i);

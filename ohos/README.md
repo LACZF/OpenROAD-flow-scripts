@@ -88,7 +88,7 @@ on the first free port from 5900.
 | `OPENROAD_VIEWER_DEBUG` | set to `1` to show an on-screen HUD with the input the viewer receives (touch/mouse counts); useful when clicks seem to be ignored |
 | `OPENROAD_CURSOR_SIZE` | mouse cursor size in pixels on VNC (default: screen height / 48, clamped to 24–64) |
 | `OPENROAD_GUI_SCALE` | UI scale factor on VNC; by default it follows the framebuffer height (`height / 1400`, snapped to 1/4 steps and clamped to 1–2), so a 3120x2080 frame gets 1.5; ignored when `QT_SCALE_FACTOR` is set |
-| `OPENROAD_DOCK_WIDTH` | width of the left/right dock panels in vp (default `220`, its minimum; drag the separator to widen) |
+| `OPENROAD_DOCK_WIDTH` | width of the left/right dock panels in vp (default `300`; drag the separator to change it) |
 | `OPENROAD_QPA_DEBUG` | print incoming message types from the plugin |
 
 ## Performance notes

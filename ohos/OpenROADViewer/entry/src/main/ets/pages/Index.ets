@@ -311,6 +311,11 @@ struct Index {
   }
 
   private handleMouse(event: MouseEvent): void {
+    // Touch input is handled by handleTouch: ArkUI also synthesises mouse
+    // events for it, and delivering both made every click arrive twice.
+    if (event.source === SourceType.TouchScreen) {
+      return;
+    }
     this.trace('mouse action=' + event.action + ' ' + event.x + ',' + event.y);
     this.lastX = event.x;
     this.lastY = event.y;
@@ -344,6 +349,9 @@ struct Index {
   }
 
   private handleTouch(event: TouchEvent): void {
+    if (event.source === SourceType.Mouse) {
+      return;
+    }
     const touches: TouchObject[] = event.touches;
     this.trace('touch type=' + event.type + ' touches=' + touches.length
       + ' changed=' + event.changedTouches.length);
