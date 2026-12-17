@@ -234,6 +234,11 @@ void QOhosBackingStore::flushPending()
 {
     if (m_image.isNull() || !m_integration || m_pending.isEmpty())
         return;
+    // One snapshot in flight at a time.  While the viewer is still consuming
+    // the previous frame, keep accumulating the dirty region instead of
+    // queueing older pixels (which shows up as a delayed click response).
+    if (!m_integration->readyForSnapshot())
+        return;
     const QWindow *window = this->window();
     const QPoint origin = window ? window->geometry().topLeft() : QPoint();
     const QRect imageRect = m_image.rect();
@@ -317,25 +322,6 @@ void QOhosIntegration::initialize()
             store->flushPending();
     });
     m_flushTimer->start();
-
-    // Bound the backlog: if the viewer cannot keep up, drop frames and
-    // repaint the whole window once the socket drains, instead of queueing
-    // stale pixels (which shows up as delayed clicks).
-    m_drainTimer = new QTimer(qApp);
-    m_drainTimer->setInterval(50);
-    QObject::connect(m_drainTimer, &QTimer::timeout, qApp, [this]() {
-        if (!m_socket)
-            return;
-        if (m_socket->bytesToWrite() < (2 << 20) && m_droppedFrames) {
-            m_droppedFrames = false;
-            if (m_window) {
-                QWindowSystemInterface::handleExposeEvent(m_window,
-                                                          QRegion(m_window->geometry()));
-                QWindowSystemInterface::flushWindowSystemEvents();
-            }
-        }
-    });
-    m_drainTimer->start();
     qInfo("ohos QPA: connected to viewer on port %d, screen %dx%d", m_port,
           m_screen->geometry().width(), m_screen->geometry().height());
 }
@@ -395,6 +381,15 @@ void QOhosIntegration::sendMessage(const QByteArray &message)
     m_socket->flush();
 }
 
+bool QOhosIntegration::readyForSnapshot() const
+{
+    if (!m_socket || m_socket->state() != QAbstractSocket::ConnectedState)
+        return false;
+    // Below this the kernel has accepted nearly all of the previous snapshot;
+    // anything above means the viewer is still behind.
+    return m_socket->bytesToWrite() < (1 << 20);
+}
+
 void QOhosIntegration::sendFrame(int x, int y, int w, int h, const uchar *data, int stride)
 {
     if (!m_socket || m_socket->state() != QAbstractSocket::ConnectedState)
@@ -403,38 +398,46 @@ void QOhosIntegration::sendFrame(int x, int y, int w, int h, const uchar *data, 
         return;
     if (!m_screen)
         return;
-    if (m_socket->bytesToWrite() > (12 << 20)) {
-        m_droppedFrames = true;
+    if (m_socket->bytesToWrite() > (16 << 20))
         return;
-    }
     const QRect screenRect = m_screen->geometry();
     if (x < 0 || y < 0 || x >= screenRect.width() || y >= screenRect.height())
         return;
     w = qMin(w, screenRect.width() - x);
     h = qMin(h, screenRect.height() - y);
-    const int fullW = screenRect.width();
-    const int fullH = screenRect.height();
-    QByteArray payload;
-    payload.resize(16 + w * h * 4);
-    char *p = payload.data();
-    const quint32 fw = quint32(fullW);
-    const quint32 fh = quint32(fullH);
+    const int rowBytes = w * 4;
+    // Envelope (5) + frame header (16), followed by the pixel rows.
+    QByteArray header(21, Qt::Uninitialized);
+    char *p = header.data();
+    p[0] = char(MsgFrame);
+    const quint32 payloadLen = quint32(16 + rowBytes * h);
+    memcpy(p + 1, &payloadLen, 4);
+    const quint32 fw = quint32(screenRect.width());
+    const quint32 fh = quint32(screenRect.height());
     const quint16 rx = quint16(x);
     const quint16 ry = quint16(y);
     const quint16 rw = quint16(w);
     const quint16 rh = quint16(h);
-    memcpy(p, &fw, 4);
-    memcpy(p + 4, &fh, 4);
-    memcpy(p + 8, &rx, 2);
-    memcpy(p + 10, &ry, 2);
-    memcpy(p + 12, &rw, 2);
-    memcpy(p + 14, &rh, 2);
-    char *out = p + 16;
-    const int rowBytes = w * 4;
-    for (int row = 0; row < h; ++row) {
-        memcpy(out + row * rowBytes, data + qint64(row) * stride, size_t(rowBytes));
+    memcpy(p + 5, &fw, 4);
+    memcpy(p + 9, &fh, 4);
+    memcpy(p + 13, &rx, 2);
+    memcpy(p + 15, &ry, 2);
+    memcpy(p + 17, &rw, 2);
+    memcpy(p + 19, &rh, 2);
+    m_socket->write(header);
+    if (stride == rowBytes) {
+        // Full-width rectangle: the backing store rows are contiguous, so the
+        // pixels go out without an intermediate copy.
+        m_socket->write(reinterpret_cast<const char *>(data), qint64(rowBytes) * h);
+    } else {
+        QByteArray rows;
+        rows.resize(rowBytes * h);
+        char *out = rows.data();
+        for (int row = 0; row < h; ++row)
+            memcpy(out + row * rowBytes, data + qint64(row) * stride, size_t(rowBytes));
+        m_socket->write(rows);
     }
-    sendMessage(envelope(MsgFrame, payload));
+    m_socket->flush();
 }
 
 void QOhosIntegration::onReadyRead()

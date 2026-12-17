@@ -53,6 +53,7 @@ struct Index {
   @StorageLink('winW') @Watch('onWindowSize') winW: number = 0;
   @StorageLink('winH') @Watch('onWindowSize') winH: number = 0;
   @StorageLink('density') densityPx: number = 1;
+  @StorageLink('nativePixels') nativePixels: boolean = false;
   @StorageLink('viewerPort') viewerPort: number = VIEWER_DEFAULT_PORT;
   private server: FrameServer = FrameServer.instance();
   private fbW: number = 0;
@@ -106,8 +107,20 @@ struct Index {
     return this.densityPx > 0 ? Math.round(this.winH / this.densityPx) : this.winH;
   }
 
+  // Framebuffer pixels per vp: 1 when the GUI is rendered at logical
+  // resolution (default, ~4x less pixel traffic on a 2x display), or the
+  // device density when nativePixels is on.
+  private fbDensity(): number {
+    if (!this.nativePixels) {
+      return 1;
+    }
+    return this.densityPx > 0 ? this.densityPx : 1;
+  }
+
   private sendHelloNow(): void {
-    this.server.sendHello(this.winW, this.winH, this.vpW(), this.vpH());
+    const pxW: number = this.nativePixels ? this.winW : this.vpW();
+    const pxH: number = this.nativePixels ? this.winH : this.vpH();
+    this.server.sendHello(pxW, pxH, this.vpW(), this.vpH());
   }
 
   onWindowSize(): void {
@@ -300,7 +313,7 @@ struct Index {
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       ForEach(this.tiles, (tile: Tile) => {
-        TileView({ tile: tile, density: this.densityPx })
+        TileView({ tile: tile, density: this.fbDensity() })
       }, (tile: Tile) => tile.x + '_' + tile.y + '_' + tile.w + '_' + tile.h)
 
       if (!this.connected) {

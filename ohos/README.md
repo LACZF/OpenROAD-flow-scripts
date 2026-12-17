@@ -79,6 +79,10 @@ on the first free port from 5900.
 | `OPENROAD_GUI_SIZE` | VNC framebuffer size, `WIDTHxHEIGHT` (default `3120x2080`) |
 | `QT_QPA_PLATFORM` | bypass all of the above (e.g. `ohos`, `vnc:size=...:port=...`) |
 | `OPENROAD_VIEWER_FPS` | frame rate sent to the viewer (default `30`) |
+| `OPENROAD_VIEWER_NATIVE_PIXELS` | set to `1` to render at the physical resolution instead of logical (vp) pixels; 4x more pixel traffic on a 2x display |
+| `OPENROAD_CURSOR_SIZE` | mouse cursor size in pixels on VNC (default: screen height / 48, clamped to 24–64) |
+| `OPENROAD_GUI_SCALE` | UI scale factor on VNC; by default it follows the framebuffer height (`height / 1400`, snapped to 1/4 steps and clamped to 1–2), so a 3120x2080 frame gets 1.5; ignored when `QT_SCALE_FACTOR` is set |
+| `OPENROAD_DOCK_WIDTH` | width of the left/right dock panels in vp (default `220`, its minimum; drag the separator to widen) |
 | `OPENROAD_QPA_DEBUG` | print incoming message types from the plugin |
 
 ## Performance notes
@@ -89,8 +93,11 @@ on the first free port from 5900.
 * The viewer keeps a grid of 512x512 tiles; a dirty rectangle only re-uploads
   the tiles it touches.
 * Pixel data is parsed from the socket buffer in place (no per-frame copies).
-* If the socket backlog exceeds 12 MB the plugin drops frames and repaints the
-  whole window once the queue drains.
+* At most one snapshot is in flight: while the socket still holds a previous
+  snapshot the plugin keeps accumulating the dirty region instead of queueing
+  stale pixels, so clicks are not displayed a frame behind.
+* Full-width rectangles are written straight out of the backing store rows; only
+  partial-width rectangles are copied into a contiguous buffer first.
 * Mouse-move events are throttled to ~60 Hz on the viewer side.
 
 ## Limitations
