@@ -122,6 +122,38 @@ int toQtKey(quint16 code, quint32 *codepoint)
     }
     if (code >= 2090 && code <= 2101)
         return Qt::Key_F1 + int(code - 2090);
+    // KEYCODE_A..KEYCODE_Z / KEYCODE_0..KEYCODE_9: the key itself, so that
+    // shortcuts match even when the app sends no codepoint.
+    if (code >= 2017 && code <= 2042)
+        return Qt::Key_A + int(code - 2017);
+    if (code >= 2000 && code <= 2009)
+        return Qt::Key_0 + int(code - 2000);
+    switch (code) {
+    case 2043:
+        return Qt::Key_Comma;
+    case 2044:
+        return Qt::Key_Period;
+    case 2056:
+        return Qt::Key_QuoteLeft;
+    case 2057:
+        return Qt::Key_Minus;
+    case 2058:
+        return Qt::Key_Equal;
+    case 2059:
+        return Qt::Key_BracketLeft;
+    case 2060:
+        return Qt::Key_BracketRight;
+    case 2061:
+        return Qt::Key_Backslash;
+    case 2062:
+        return Qt::Key_Semicolon;
+    case 2063:
+        return Qt::Key_Apostrophe;
+    case 2064:
+        return Qt::Key_Slash;
+    default:
+        break;
+    }
     if (code >= 2816 && code <= 2827)
         return Qt::Key_F13 + int(code - 2816);
     return 0;
@@ -545,6 +577,9 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
 {
     if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))
         qInfo("ohos QPA: message %c len %d", char(type), payload.size());
+    if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG") && type != MsgMouseMove
+        && payload.size() <= 32)
+        qInfo("ohos QPA:   payload %s", payload.toHex().constData());
     if (type == MsgHello) {
         handleHello(payload);
         return;
