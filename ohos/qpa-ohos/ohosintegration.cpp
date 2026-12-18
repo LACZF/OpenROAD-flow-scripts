@@ -151,10 +151,26 @@ void QOhosWindow::setGeometry(const QRect &rect)
 
 void QOhosWindow::setVisible(bool visible)
 {
+    const bool wasVisible = m_visible;
     m_visible = visible;
     if (visible) {
         QWindowSystemInterface::handleExposeEvent(window(), QRegion(geometry()));
         QWindowSystemInterface::handleWindowActivated(window(), Qt::ActiveWindowFocusReason);
+        QWindowSystemInterface::flushWindowSystemEvents();
+        return;
+    }
+    if (wasVisible && window()->type() == Qt::Popup) {
+        // The viewer keeps one framebuffer for all windows: nothing clears the
+        // pixels a closed menu covered, so have the windows underneath repaint
+        // that area (a click on another menu otherwise leaves the old one).
+        for (QWindow *other : QGuiApplication::topLevelWindows()) {
+            if (other == window() || !other->isVisible()
+                || other->type() == Qt::Popup) {
+                continue;
+            }
+            QWindowSystemInterface::handleExposeEvent(other,
+                                                     QRegion(other->geometry()));
+        }
         QWindowSystemInterface::flushWindowSystemEvents();
     }
 }
