@@ -648,12 +648,22 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
                                                          : m_window;
         if (!target)
             return;
-        const int key = toQtKey(code, nullptr);
+        int key = toQtKey(code, nullptr);
+        QString text;
+        if (codepoint > 0 && codepoint < 0x110000) {
+            text = QString::fromUcs4(&codepoint, 1);
+        }
+        if (key == 0 && !text.isEmpty()) {
+            // Letters and digits have no explicit mapping: the codepoint is the
+            // Qt key too (Qt::Key_Z == 'Z'), and without a key Qt cannot match
+            // shortcuts such as "Z" (zoom in) or "Shift+Z" (zoom out).
+            const QChar ch = text.at(0).toUpper();
+            if (ch.isLetterOrNumber()) {
+                key = ch.unicode();
+            }
+        }
         if (key == 0 && !pressed)
             return;
-        QString text;
-        if (pressed && codepoint > 0 && codepoint < 0x110000)
-            text = QString::fromUcs4(&codepoint, 1);
         if (key == 0 && text.isEmpty())
             return;
         QWindowSystemInterface::handleKeyEvent(target, timestamp,
