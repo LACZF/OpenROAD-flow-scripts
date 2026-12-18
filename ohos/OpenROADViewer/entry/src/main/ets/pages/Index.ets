@@ -314,6 +314,9 @@ struct Index {
     if (pressed && event.keyText !== undefined && event.keyText.length > 0) {
       cp = event.keyText.charCodeAt(0);
     }
+    if (pressed) {
+      this.trace('key code=' + code + ' text="' + (event.keyText ?? '') + '" cp=' + cp);
+    }
     this.server.sendKey(code, pressed, this.modBits(), cp);
   }
 
@@ -412,6 +415,7 @@ struct Index {
       this.touchDownY = t.y;
       this.touchMoved = false;
       this.touchMouseDown = true;
+      this.trace('down ' + t.x + ',' + t.y);
       this.server.sendMouseButton(1, true, t.x, t.y);
     } else if (event.type === TouchType.Move) {
       if (!this.touchMouseDown) {
@@ -424,6 +428,7 @@ struct Index {
           return;
         }
         this.touchMoved = true;
+        this.trace('drag from ' + this.touchDownX + ',' + this.touchDownY);
       }
       this.server.sendMouseMove(t.x, t.y);
     } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
@@ -431,6 +436,9 @@ struct Index {
         this.touchMouseDown = false;
         const x: number = this.touchMoved ? t.x : this.touchDownX;
         const y: number = this.touchMoved ? t.y : this.touchDownY;
+        if (!this.touchMoved) {
+          this.trace('tap ' + x + ',' + y);
+        }
         this.server.sendMouseButton(1, false, x, y);
       }
     }
