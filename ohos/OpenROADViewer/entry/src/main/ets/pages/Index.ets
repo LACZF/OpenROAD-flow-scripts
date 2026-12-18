@@ -7,6 +7,8 @@ import { RectInfo, VIEWER_DEFAULT_PORT } from '../common/ViewerProtocol';
 
 const TAG: string = 'ORViewer';
 const TILE_PX: number = 512;
+// Movement (in vp) that still counts as a tap.
+const TAP_SLOP: number = 8;
 
 @Observed
 class Tile {
@@ -81,6 +83,11 @@ struct Index {
   private pinchX: number = 0;
   private pinchY: number = 0;
   private touchMouseDown: boolean = false;
+  // A tap that moves a few pixels must stay a tap: the layout would otherwise
+  // pan (and a toolbar button would not be pressed and released in place).
+  private touchDownX: number = 0;
+  private touchDownY: number = 0;
+  private touchMoved: boolean = false;
   // Touchpad pinch: getPinchAxisScaleValue() is the distance ratio since the
   // fingers touched, so the messages carry the ratio since the last event.
   private lastPinchScale: number = 0;
@@ -401,14 +408,30 @@ struct Index {
       return;
     }
     if (event.type === TouchType.Down) {
+      this.touchDownX = t.x;
+      this.touchDownY = t.y;
+      this.touchMoved = false;
       this.touchMouseDown = true;
       this.server.sendMouseButton(1, true, t.x, t.y);
     } else if (event.type === TouchType.Move) {
+      if (!this.touchMouseDown) {
+        return;
+      }
+      if (!this.touchMoved) {
+        const dx: number = t.x - this.touchDownX;
+        const dy: number = t.y - this.touchDownY;
+        if (dx * dx + dy * dy < TAP_SLOP * TAP_SLOP) {
+          return;
+        }
+        this.touchMoved = true;
+      }
       this.server.sendMouseMove(t.x, t.y);
     } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
       if (this.touchMouseDown) {
         this.touchMouseDown = false;
-        this.server.sendMouseButton(1, false, t.x, t.y);
+        const x: number = this.touchMoved ? t.x : this.touchDownX;
+        const y: number = this.touchMoved ? t.y : this.touchDownY;
+        this.server.sendMouseButton(1, false, x, y);
       }
     }
   }
