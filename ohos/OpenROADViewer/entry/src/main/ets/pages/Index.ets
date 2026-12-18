@@ -9,6 +9,9 @@ const TAG: string = 'ORViewer';
 const TILE_PX: number = 512;
 // Movement (in vp) that still counts as a tap.
 const TAP_SLOP: number = 8;
+// Movement under this is still a click: the release is delivered at the
+// touch down point so it lands on the button that was pressed.
+const TAP_SNAP: number = 24;
 
 @Observed
 class Tile {
@@ -88,6 +91,7 @@ struct Index {
   private touchDownX: number = 0;
   private touchDownY: number = 0;
   private touchMoved: boolean = false;
+  private touchMaxDist: number = 0;
   // Touchpad pinch: getPinchAxisScaleValue() is the distance ratio since the
   // fingers touched, so the messages carry the ratio since the last event.
   private lastPinchScale: number = 0;
@@ -436,6 +440,7 @@ struct Index {
       this.touchDownX = t.x;
       this.touchDownY = t.y;
       this.touchMoved = false;
+      this.touchMaxDist = 0;
       this.touchMouseDown = true;
       this.trace('down ' + t.x + ',' + t.y);
       this.server.sendMouseButton(1, true, t.x, t.y);
@@ -443,10 +448,14 @@ struct Index {
       if (!this.touchMouseDown) {
         return;
       }
+      const mx: number = t.x - this.touchDownX;
+      const my: number = t.y - this.touchDownY;
+      const md: number = Math.sqrt(mx * mx + my * my);
+      if (md > this.touchMaxDist) {
+        this.touchMaxDist = md;
+      }
       if (!this.touchMoved) {
-        const dx: number = t.x - this.touchDownX;
-        const dy: number = t.y - this.touchDownY;
-        if (dx * dx + dy * dy < TAP_SLOP * TAP_SLOP) {
+        if (md < TAP_SLOP) {
           return;
         }
         this.touchMoved = true;
@@ -456,10 +465,13 @@ struct Index {
     } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
       if (this.touchMouseDown) {
         this.touchMouseDown = false;
-        const x: number = this.touchMoved ? t.x : this.touchDownX;
-        const y: number = this.touchMoved ? t.y : this.touchDownY;
-        if (!this.touchMoved) {
-          this.trace('tap ' + x + ',' + y);
+        // A short wobble must not turn a click into a drag that ends outside
+        // the button: land the release where the finger went down.
+        const isTap: boolean = this.touchMaxDist <= TAP_SNAP;
+        const x: number = isTap ? this.touchDownX : t.x;
+        const y: number = isTap ? this.touchDownY : t.y;
+        if (isTap) {
+          this.trace('tap ' + x + ',' + y + ' wobble=' + this.touchMaxDist.toFixed(1));
         }
         this.server.sendMouseButton(1, false, x, y);
       }
