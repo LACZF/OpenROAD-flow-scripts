@@ -358,11 +358,33 @@ struct Index {
     return Math.sqrt(dx * dx + dy * dy);
   }
 
+  private liveTouches(touches: TouchObject[]): TouchObject[] {
+    // Only fingers that are still down, counted once: a lifted or hover
+    // pointer in the list turned a single-finger drag into a pinch.
+    const out: TouchObject[] = [];
+    for (const t of touches) {
+      if (t.type === TouchType.Up || t.type === TouchType.Cancel) {
+        continue;
+      }
+      let dup: boolean = false;
+      for (const o of out) {
+        if (o.id === t.id) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) {
+        out.push(t);
+      }
+    }
+    return out;
+  }
+
   private handleTouch(event: TouchEvent): void {
     if (event.source === SourceType.Mouse) {
       return;
     }
-    const touches: TouchObject[] = event.touches;
+    const touches: TouchObject[] = this.liveTouches(event.touches);
     this.trace('touch type=' + event.type + ' touches=' + touches.length
       + ' changed=' + event.changedTouches.length);
     if (touches.length >= 2) {
