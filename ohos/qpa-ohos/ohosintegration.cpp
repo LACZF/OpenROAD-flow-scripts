@@ -575,7 +575,8 @@ QWindow *QOhosIntegration::targetWindow(const QPointF &globalPos)
 
 void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
 {
-    if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))
+    // Moves are far too frequent to log and they drown everything else.
+    if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG") && type != MsgMouseMove)
         qInfo("ohos QPA: message %c len %d", char(type), payload.size());
     if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG") && type != MsgMouseMove
         && payload.size() <= 32)
