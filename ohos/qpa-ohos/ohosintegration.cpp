@@ -670,6 +670,13 @@ void QOhosIntegration::handleHello(const QByteArray &payload)
     if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))
         qInfo("ohos QPA: hello px=%ux%u vp=%ux%u scale=%.3f,%.3f", pxW, pxH, vpW, vpH,
               m_scaleX, m_scaleY);
+    if (pxW > vpW && !qEnvironmentVariableIsSet("OPENROAD_VIEWER_NATIVE_PIXELS")
+        && vpW > 0) {
+        qInfo("ohos QPA: the viewer renders at %ux%u for a %ux%u vp window: "
+              "either OPENROAD_VIEWER_NATIVE_PIXELS is set or an old "
+              "OpenROADViewer build is running (install the current hap), "
+              "which is 4x the pixel traffic.", pxW, pxH, vpW, vpH);
+    }
     const QRect geometry(0, 0, int(pxW), int(pxH));
     if (!m_screen) {
         m_screen = new QOhosScreen(geometry);
