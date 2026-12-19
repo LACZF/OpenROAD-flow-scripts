@@ -73,17 +73,13 @@ public:
     QPaintDevice *paintDevice() override;
     void flush(QWindow *window, const QRegion &region, const QPoint &offset) override;
     void resize(const QSize &size, const QRegion &staticContents) override;
-    void flushPending();
-    // Drop pixels that are still waiting to be sent: a hidden window must not
-    // paint over the windows that just repainted its area.
-    void discardPending() { m_pending = QRegion(); }
     QWindow *window() const { return m_window; }
+    const QImage &image() const { return m_image; }
 
 private:
     QOhosIntegration *m_integration = nullptr;
     QWindow *m_window = nullptr;
     QImage m_image;
-    QRegion m_pending;
 };
 
 class QOhosBackingStore;
@@ -102,9 +98,10 @@ public:
     QPlatformFontDatabase *fontDatabase() const override;
 
     void sendMessage(const QByteArray &message);
-    void scheduleFlush(QOhosBackingStore *store) { Q_UNUSED(store) }
     void removeStore(QOhosBackingStore *store) { m_stores.removeAll(store); }
-    void discardPendingFor(QWindow *window);
+    // A window painted, moved, appeared or disappeared: the composite over
+    // this area has to be rebuilt.
+    void markDirty(const QRect &rect);
     void sendFrame(int x, int y, int w, int h, const uchar *data, int stride);
     // True when the previous snapshot has (almost) left the socket, i.e. the
     // viewer has consumed it.  Sending earlier only queues stale pixels and
@@ -121,6 +118,8 @@ private:
     void handleHello(const QByteArray &payload);
     void ensureTouchDevice();
     void dismissPopupOutside(const QPointF &globalPos);
+    void compositeAndSend();
+    void sendChangedRows(const QRect &area);
 
     QTcpSocket *m_socket = nullptr;
     QOhosScreen *m_screen = nullptr;
@@ -139,4 +138,11 @@ private:
     QTimer *m_flushTimer = nullptr;
     QTouchDevice *m_touchDevice = nullptr;
     qint64 m_lastFrameMs = 0;
+    // One screen-sized composite of every visible window.  The viewer just
+    // shows a framebuffer, so the z-order has to be resolved here; sending
+    // each window's tiles independently let a full redraw of the main window
+    // land after a dialog and wipe it out.
+    QImage m_frame;
+    QImage m_sent;
+    QRegion m_dirty;
 };

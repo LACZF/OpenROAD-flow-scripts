@@ -184,13 +184,13 @@ void QOhosWindow::setGeometry(const QRect &rect)
     QWindowSystemInterface::handleGeometryChange(window(), rect);
 }
 
-void QOhosIntegration::discardPendingFor(QWindow *window)
+void QOhosIntegration::markDirty(const QRect &rect)
 {
-    for (QOhosBackingStore *store : m_stores) {
-        if (store->window() == window) {
-            store->discardPending();
-        }
-    }
+    if (!m_screen)
+        return;
+    const QRect clipped = rect.intersected(m_screen->geometry());
+    if (!clipped.isEmpty())
+        m_dirty += clipped;
 }
 
 void QOhosWindow::setVisible(bool visible)
@@ -201,26 +201,17 @@ void QOhosWindow::setVisible(bool visible)
         qInfo() << "ohos QPA: setVisible" << visible << "type" << window()->type() << geometry();
     }
     if (visible) {
+        if (m_integration)
+            m_integration->markDirty(geometry());
         QWindowSystemInterface::handleExposeEvent(window(), QRegion(geometry()));
         QWindowSystemInterface::handleWindowActivated(window(), Qt::ActiveWindowFocusReason);
         QWindowSystemInterface::flushWindowSystemEvents();
         return;
     }
-    if (wasVisible) {
-        m_integration->discardPendingFor(window());
-        // The viewer keeps one framebuffer for all windows: nothing clears the
-        // pixels a closed window covered, so have the windows underneath
-        // repaint that area.  Not only menus: a closed dialog (Find uses
-        // exec()) otherwise stayed on screen and looked like it ignored the
-        // click, and the next open looked like it needed a second click.
-        for (QWindow *other : QGuiApplication::topLevelWindows()) {
-            if (other == window() || !other->isVisible()) {
-                continue;
-            }
-            QWindowSystemInterface::handleExposeEvent(other,
-                                                     QRegion(other->geometry()));
-        }
-        QWindowSystemInterface::flushWindowSystemEvents();
+    if (wasVisible && m_integration) {
+        // The composite is rebuilt from the stores, so whatever the window
+        // covered comes back on its own; only the area has to be redone.
+        m_integration->markDirty(geometry());
     }
 }
 
@@ -277,9 +268,9 @@ void QOhosBackingStore::resize(const QSize &size, const QRegion &staticContents)
         painter.end();
     }
     m_image = resized;
-    // Resend everything: content painted before the resize has not reached
-    // the viewer yet (flushes are coalesced).
-    m_pending = QRegion(m_image.rect());
+    // Redo everything: the new image is larger than what was composited.
+    if (m_window && m_integration)
+        m_integration->markDirty(m_window->geometry());
 }
 
 void QOhosBackingStore::flush(QWindow *window, const QRegion &region, const QPoint &offset)
@@ -287,46 +278,92 @@ void QOhosBackingStore::flush(QWindow *window, const QRegion &region, const QPoi
     Q_UNUSED(window)
     if (m_image.isNull() || !m_integration)
         return;
-    // Coalesce: remember what changed and let the integration send it at the
-    // next frame tick.  Later paints overwrite earlier ones, so only the most
-    // recent content is ever transmitted.
-    if (region.isEmpty())
-        m_pending = m_image.rect();
-    else
-        m_pending += region.translated(-offset);
-    m_integration->scheduleFlush(this);
+    // Coalesce: let the integration recomposite and send at the next tick.
+    const QWindow *w = this->window();
+    const QPoint origin = w ? w->geometry().topLeft() : QPoint();
+    const QRegion changed
+        = region.isEmpty() ? QRegion(m_image.rect()) : region;
+    m_integration->markDirty(changed.translated(origin - offset).boundingRect());
 }
 
-void QOhosBackingStore::flushPending()
+void QOhosIntegration::sendChangedRows(const QRect &area)
 {
-    if (m_image.isNull() || !m_integration || m_pending.isEmpty())
+    if (m_frame.isNull() || m_sent.isNull() || area.isEmpty())
         return;
-    // One snapshot in flight at a time.  While the viewer is still consuming
-    // the previous frame, keep accumulating the dirty region instead of
-    // queueing older pixels (which shows up as a delayed click response).
-    if (!m_integration->readyForSnapshot())
+    const int bpl = m_frame.bytesPerLine();
+    const int rowBytes = area.width() * 4;
+    int runStart = -1;
+    auto flushRun = [&](int last) {
+        const int y = runStart;
+        const int h = last - runStart + 1;
+        sendFrame(area.left(),
+                  y,
+                  area.width(),
+                  h,
+                  m_frame.constScanLine(y) + area.left() * 4,
+                  bpl);
+        for (int row = y; row <= last; ++row) {
+            memcpy(m_sent.scanLine(row) + area.left() * 4,
+                   m_frame.constScanLine(row) + area.left() * 4,
+                   size_t(rowBytes));
+        }
+        runStart = -1;
+    };
+    for (int y = area.top(); y <= area.bottom(); ++y) {
+        const bool differs
+            = memcmp(m_frame.constScanLine(y) + area.left() * 4,
+                     m_sent.constScanLine(y) + area.left() * 4,
+                     size_t(rowBytes))
+              != 0;
+        if (differs && runStart < 0)
+            runStart = y;
+        else if (!differs && runStart >= 0)
+            flushRun(y - 1);
+    }
+    if (runStart >= 0)
+        flushRun(area.bottom());
+}
+
+void QOhosIntegration::compositeAndSend()
+{
+    if (!m_screen || m_dirty.isEmpty())
         return;
-    const QWindow *window = this->window();
-    const QPoint origin = window ? window->geometry().topLeft() : QPoint();
-    const QRect imageRect = m_image.rect();
-    const QRegion pending = m_pending;
-    m_pending = QRegion();
-    if (qEnvironmentVariableIsSet("OPENROAD_QPA_DUMP")) {
-        static int dumpCounter = 0;
-        if (dumpCounter < 6) {
-            m_image.save(QStringLiteral("/tmp/qpa_dump_%1.png").arg(dumpCounter++));
-            qInfo("ohos QPA: dump %d image %dx%d rects %d", dumpCounter,
-                  m_image.width(), m_image.height(), pending.rectCount());
+    const QRect screenRect = m_screen->geometry();
+    if (m_frame.size() != screenRect.size()) {
+        m_frame = QImage(screenRect.size(), QImage::Format_ARGB32_Premultiplied);
+        m_frame.fill(Qt::black);
+        m_sent = m_frame;
+    }
+    if (!readyForSnapshot())
+        return;
+    const QRegion dirty = m_dirty;
+    m_dirty = QRegion();
+    QPainter painter(&m_frame);
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    for (const QRect &raw : dirty) {
+        const QRect area = raw.intersected(screenRect);
+        if (area.isEmpty())
+            continue;
+        // Rebuild the area bottom up: each store keeps the pixels its window
+        // last painted, so closing a dialog uncovers the main window, and a
+        // window that paints after another one can never erase it.
+        painter.fillRect(area, Qt::black);
+        const QList<QOhosBackingStore *> stores = m_stores;
+        for (QOhosBackingStore *store : stores) {
+            QWindow *w = store->window();
+            if (!w || !w->isVisible() || store->image().isNull())
+                continue;
+            const QRect win = w->geometry();
+            const QRect clip = area.intersected(win);
+            if (clip.isEmpty())
+                continue;
+            const QRect source(clip.topLeft() - win.topLeft(), clip.size());
+            painter.drawImage(clip.topLeft(), store->image(), source);
         }
     }
-    for (const QRect &rawRect : pending) {
-        const QRect r = rawRect.intersected(imageRect);
-        if (r.isEmpty())
-            continue;
-        const uchar *data = m_image.constBits() + r.y() * m_image.bytesPerLine() + r.x() * 4;
-        m_integration->sendFrame(origin.x() + r.x(), origin.y() + r.y(), r.width(), r.height(),
-                                 data, m_image.bytesPerLine());
-    }
+    painter.end();
+    for (const QRect &raw : dirty)
+        sendChangedRows(raw.intersected(screenRect));
 }
 
 QOhosIntegration::QOhosIntegration(const QStringList &parameters)
@@ -398,9 +435,7 @@ void QOhosIntegration::initialize()
         // its own event loop, so drain the socket from the timer as well.
         if (m_socket && m_socket->bytesAvailable() > 0)
             onReadyRead();
-        const QList<QOhosBackingStore *> stores = m_stores;
-        for (QOhosBackingStore *store : stores)
-            store->flushPending();
+        compositeAndSend();
     });
     m_flushTimer->start();
     qInfo("ohos QPA: connected to viewer on port %d, screen %dx%d", m_port,
