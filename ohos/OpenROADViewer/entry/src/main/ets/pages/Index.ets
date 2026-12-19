@@ -92,6 +92,7 @@ struct Index {
   private touchDownY: number = 0;
   private touchMoved: boolean = false;
   private touchMaxDist: number = 0;
+  private mouseButtonDown: boolean = false;
   // Touchpad pinch: getPinchAxisScaleValue() is the distance ratio since the
   // fingers touched, so the messages carry the ratio since the last event.
   private lastPinchScale: number = 0;
@@ -349,7 +350,14 @@ struct Index {
       } else if (event.button === MouseButton.Middle) {
         btn = 3;
       }
-      this.server.sendMouseButton(btn, event.action === MouseAction.Press, event.x, event.y);
+      const pressed: boolean = event.action === MouseAction.Press;
+      // Never send a release for a button openroad never saw pressed: that
+      // crashed it, and a lost press is a click that does nothing.
+      if (pressed === this.mouseButtonDown) {
+        return;
+      }
+      this.mouseButtonDown = pressed;
+      this.server.sendMouseButton(btn, pressed, event.x, event.y);
     }
   }
 

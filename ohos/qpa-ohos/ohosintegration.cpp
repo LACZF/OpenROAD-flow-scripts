@@ -621,6 +621,11 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
             return;
         const QPointF local = global - QPointF(target->geometry().topLeft());
         const Qt::MouseButton qtButton = toMouseButton(button);
+        // Qt dereferences the pressed widget when a release arrives, and the
+        // viewer can send one without a press (a dropped message, or a drag
+        // cancelled by a second finger): that crashed openroad.
+        if (pressed == m_buttons.testFlag(qtButton))
+            return;
         if (pressed)
             m_buttons |= qtButton;
         else
