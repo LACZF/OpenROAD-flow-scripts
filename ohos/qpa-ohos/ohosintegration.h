@@ -44,7 +44,7 @@ private:
 class QOhosWindow : public QPlatformWindow
 {
 public:
-    QOhosWindow(QWindow *window, QOhosScreen *screen);
+    QOhosWindow(QWindow *window, QOhosScreen *screen, QOhosIntegration *integration);
     void setGeometry(const QRect &rect) override;
     QRect geometry() const override { return m_geometry; }
     void setVisible(bool visible) override;
@@ -58,6 +58,7 @@ public:
     WId winId() const override { return WId(this); }
 
 private:
+    QOhosIntegration *m_integration = nullptr;
     QOhosScreen *m_screen = nullptr;
     QRect m_geometry;
     Qt::WindowStates m_state;
@@ -73,9 +74,14 @@ public:
     void flush(QWindow *window, const QRegion &region, const QPoint &offset) override;
     void resize(const QSize &size, const QRegion &staticContents) override;
     void flushPending();
+    // Drop pixels that are still waiting to be sent: a hidden window must not
+    // paint over the windows that just repainted its area.
+    void discardPending() { m_pending = QRegion(); }
+    QWindow *window() const { return m_window; }
 
 private:
     QOhosIntegration *m_integration = nullptr;
+    QWindow *m_window = nullptr;
     QImage m_image;
     QRegion m_pending;
 };
@@ -98,6 +104,7 @@ public:
     void sendMessage(const QByteArray &message);
     void scheduleFlush(QOhosBackingStore *store) { Q_UNUSED(store) }
     void removeStore(QOhosBackingStore *store) { m_stores.removeAll(store); }
+    void discardPendingFor(QWindow *window);
     void sendFrame(int x, int y, int w, int h, const uchar *data, int stride);
     // True when the previous snapshot has (almost) left the socket, i.e. the
     // viewer has consumed it.  Sending earlier only queues stale pixels and

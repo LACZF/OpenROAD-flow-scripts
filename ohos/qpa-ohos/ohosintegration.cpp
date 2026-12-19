@@ -167,8 +167,9 @@ QOhosScreen::QOhosScreen(const QRect &geometry)
 {
 }
 
-QOhosWindow::QOhosWindow(QWindow *window, QOhosScreen *screen)
+QOhosWindow::QOhosWindow(QWindow *window, QOhosScreen *screen, QOhosIntegration *integration)
     : QPlatformWindow(window)
+    , m_integration(integration)
     , m_screen(screen)
 {
     if (m_screen)
@@ -183,6 +184,15 @@ void QOhosWindow::setGeometry(const QRect &rect)
     QWindowSystemInterface::handleGeometryChange(window(), rect);
 }
 
+void QOhosIntegration::discardPendingFor(QWindow *window)
+{
+    for (QOhosBackingStore *store : m_stores) {
+        if (store->window() == window) {
+            store->discardPending();
+        }
+    }
+}
+
 void QOhosWindow::setVisible(bool visible)
 {
     const bool wasVisible = m_visible;
@@ -193,13 +203,15 @@ void QOhosWindow::setVisible(bool visible)
         QWindowSystemInterface::flushWindowSystemEvents();
         return;
     }
-    if (wasVisible && window()->type() == Qt::Popup) {
+    if (wasVisible) {
+        m_integration->discardPendingFor(window());
         // The viewer keeps one framebuffer for all windows: nothing clears the
-        // pixels a closed menu covered, so have the windows underneath repaint
-        // that area (a click on another menu otherwise leaves the old one).
+        // pixels a closed window covered, so have the windows underneath
+        // repaint that area.  Not only menus: a closed dialog (Find uses
+        // exec()) otherwise stayed on screen and looked like it ignored the
+        // click, and the next open looked like it needed a second click.
         for (QWindow *other : QGuiApplication::topLevelWindows()) {
-            if (other == window() || !other->isVisible()
-                || other->type() == Qt::Popup) {
+            if (other == window() || !other->isVisible()) {
                 continue;
             }
             QWindowSystemInterface::handleExposeEvent(other,
@@ -232,6 +244,7 @@ void QOhosWindow::requestActivateWindow()
 QOhosBackingStore::QOhosBackingStore(QWindow *window, QOhosIntegration *integration)
     : QPlatformBackingStore(window)
     , m_integration(integration)
+    , m_window(window)
 {
 }
 
@@ -378,6 +391,10 @@ void QOhosIntegration::initialize()
     m_flushTimer = new QTimer(qApp);
     m_flushTimer->setInterval(qMax(1, 1000 / fps));
     QObject::connect(m_flushTimer, &QTimer::timeout, qApp, [this]() {
+        // readyRead does not fire while a modal dialog (Find uses exec()) runs
+        // its own event loop, so drain the socket from the timer as well.
+        if (m_socket && m_socket->bytesAvailable() > 0)
+            onReadyRead();
         const QList<QOhosBackingStore *> stores = m_stores;
         for (QOhosBackingStore *store : stores)
             store->flushPending();
@@ -400,7 +417,7 @@ QPlatformWindow *QOhosIntegration::createPlatformWindow(QWindow *window) const
     self->m_windows.append(QPointer<QWindow>(window));
     if (!self->m_window)
         self->m_window = window;
-    return new QOhosWindow(window, m_screen);
+    return new QOhosWindow(window, m_screen, self);
 }
 
 QPlatformBackingStore *QOhosIntegration::createPlatformBackingStore(QWindow *window) const
