@@ -12,6 +12,9 @@ const TAP_SLOP: number = 8;
 // Movement under this is still a click: the release is delivered at the
 // touch down point so it lands on the button that was pressed.
 const TAP_SNAP: number = 24;
+// Two fingers closer than this are one finger reported twice, not a pinch:
+// a tap on a panel became a zoom because of it.
+const PINCH_MIN_DIST: number = 24;
 
 @Observed
 class Tile {
@@ -399,26 +402,43 @@ struct Index {
     const touches: TouchObject[] = this.liveTouches(event.touches);
     this.trace('touch type=' + event.type + ' touches=' + touches.length
       + ' changed=' + event.changedTouches.length);
-    if (touches.length >= 2) {
+    if (this.pinchActive) {
+      if (touches.length >= 2) {
+        const dist: number = this.pinchDistance(touches);
+        this.pinchX = (touches[0].x + touches[1].x) / 2;
+        this.pinchY = (touches[0].y + touches[1].y) / 2;
+        if (dist > 0 && this.pinchLastDist > 0) {
+          const ratio: number = dist / this.pinchLastDist;
+          if (Math.abs(ratio - 1) > 0.002) {
+            this.server.sendGesture(1, this.pinchX, this.pinchY, ratio);
+          }
+        }
+        this.pinchLastDist = dist;
+        return;
+      }
+      // 'touches' can already be empty when the last finger lifts, so the end
+      // of the gesture is driven by the event type as well.
+      if (touches.length === 0 || event.type === TouchType.Up
+          || event.type === TouchType.Cancel) {
+        this.pinchActive = false;
+        this.pinchLastDist = 0;
+        this.server.sendGesture(2, this.pinchX, this.pinchY, 1);
+        return;
+      }
+    }
+    if (touches.length >= 2 && this.pinchDistance(touches) >= PINCH_MIN_DIST) {
       const dist: number = this.pinchDistance(touches);
       this.pinchX = (touches[0].x + touches[1].x) / 2;
       this.pinchY = (touches[0].y + touches[1].y) / 2;
-      if (!this.pinchActive) {
-        // A second finger landed: stop emulating a left-button drag.
-        this.pinchActive = true;
-        this.pinchLastDist = dist;
-        if (this.touchMouseDown) {
-          this.touchMouseDown = false;
-          this.server.sendMouseButton(1, false, this.pinchX, this.pinchY);
-        }
-        this.server.sendGesture(0, this.pinchX, this.pinchY, 1);
-      } else if (dist > 0 && this.pinchLastDist > 0) {
-        const ratio: number = dist / this.pinchLastDist;
-        this.pinchLastDist = dist;
-        if (Math.abs(ratio - 1) > 0.002) {
-          this.server.sendGesture(1, this.pinchX, this.pinchY, ratio);
-        }
+      // A second finger landed: stop emulating a left-button drag.
+      this.pinchActive = true;
+      this.pinchLastDist = dist;
+      this.trace('pinch begin dist=' + dist.toFixed(1));
+      if (this.touchMouseDown) {
+        this.touchMouseDown = false;
+        this.server.sendMouseButton(1, false, this.pinchX, this.pinchY);
       }
+      this.server.sendGesture(0, this.pinchX, this.pinchY, 1);
       return;
     }
     if (this.pinchActive) {
