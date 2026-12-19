@@ -197,6 +197,9 @@ void QOhosWindow::setVisible(bool visible)
 {
     const bool wasVisible = m_visible;
     m_visible = visible;
+    if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG")) {
+        qInfo() << "ohos QPA: setVisible" << visible << "type" << window()->type() << geometry();
+    }
     if (visible) {
         QWindowSystemInterface::handleExposeEvent(window(), QRegion(geometry()));
         QWindowSystemInterface::handleWindowActivated(window(), Qt::ActiveWindowFocusReason);
