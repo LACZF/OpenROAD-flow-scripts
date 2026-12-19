@@ -88,7 +88,6 @@ struct Index {
   private pinchLastDist: number = 0;
   private pinchX: number = 0;
   private pinchY: number = 0;
-  private touchMouseDown: boolean = false;
   // A tap that moves a few pixels must stay a tap: the layout would otherwise
   // pan (and a toolbar button would not be pressed and released in place).
   private touchDownX: number = 0;
@@ -434,8 +433,8 @@ struct Index {
       this.pinchActive = true;
       this.pinchLastDist = dist;
       this.trace('pinch begin dist=' + dist.toFixed(1));
-      if (this.touchMouseDown) {
-        this.touchMouseDown = false;
+      if (this.mouseButtonDown) {
+        this.mouseButtonDown = false;
         this.server.sendMouseButton(1, false, this.pinchX, this.pinchY);
       }
       this.server.sendGesture(0, this.pinchX, this.pinchY, 1);
@@ -465,15 +464,21 @@ struct Index {
       return;
     }
     if (event.type === TouchType.Down) {
+      if (this.mouseButtonDown) {
+        // The release of a previous press never arrived: close it, or every
+        // later click is dropped as a second press.
+        this.mouseButtonDown = false;
+        this.server.sendMouseButton(1, false, this.touchDownX, this.touchDownY);
+      }
       this.touchDownX = t.x;
       this.touchDownY = t.y;
       this.touchMoved = false;
       this.touchMaxDist = 0;
-      this.touchMouseDown = true;
+      this.mouseButtonDown = true;
       this.trace('down ' + t.x + ',' + t.y);
       this.server.sendMouseButton(1, true, t.x, t.y);
     } else if (event.type === TouchType.Move) {
-      if (!this.touchMouseDown) {
+      if (!this.mouseButtonDown) {
         return;
       }
       const mx: number = t.x - this.touchDownX;
@@ -491,8 +496,8 @@ struct Index {
       }
       this.server.sendMouseMove(t.x, t.y);
     } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-      if (this.touchMouseDown) {
-        this.touchMouseDown = false;
+      if (this.mouseButtonDown) {
+        this.mouseButtonDown = false;
         // A short wobble must not turn a click into a drag that ends outside
         // the button: land the release where the finger went down.
         const isTap: boolean = this.touchMaxDist <= TAP_SNAP;
