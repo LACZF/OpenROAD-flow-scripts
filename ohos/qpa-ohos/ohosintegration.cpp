@@ -4,6 +4,8 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
 #include <QtCore/QDateTime>
+#include <QtCore/QEventLoop>
+#include <QtCore/QTimer>
 #include <QtCore/QPointF>
 #include <QtCore/QtMath>
 #include <QtCore/QtEndian>
@@ -351,10 +353,20 @@ void QOhosIntegration::initialize()
         QCoreApplication::quit();
     });
 
-    while (!m_screen) {
-        if (!m_socket->waitForReadyRead(5000))
-            qFatal("ohos QPA: timed out waiting for viewer handshake");
-        onReadyRead();
+    // Spin a local event loop for the handshake instead of waitForReadyRead():
+    // that leaves the socket notifier disabled often enough that readyRead
+    // stops firing, and then every click and key press is lost while frames
+    // keep flowing.
+    {
+        QEventLoop loop;
+        m_handshakeLoop = &loop;
+        QTimer::singleShot(5000, &loop, [this]() {
+            if (!m_screen)
+                qFatal("ohos QPA: timed out waiting for viewer handshake");
+            }
+        );
+        loop.exec();
+        m_handshakeLoop = nullptr;
     }
     QWindowSystemInterface::handleScreenAdded(m_screen, true);
     int fps = 30;
@@ -499,7 +511,10 @@ void QOhosIntegration::onReadyRead()
 {
     if (!m_socket)
         return;
-    m_buffer.append(m_socket->readAll());
+    const QByteArray chunk = m_socket->readAll();
+    if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG") && chunk.size() > 0)
+        qInfo("ohos QPA: read %d bytes", int(chunk.size()));
+    m_buffer.append(chunk);
     while (m_buffer.size() >= 5) {
         const quint8 type = quint8(m_buffer.at(0));
         quint32 len = 0;
@@ -635,8 +650,10 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
                   int(pressed), local.x(), local.y(),
                   target == m_window ? "main" : "popup",
                   QGuiApplication::focusWindow() == target ? "yes" : "no");
-        QWindowSystemInterface::handleMouseEvent(target, local, global, m_buttons,
-                                                 pressed ? qtButton : Qt::NoButton,
+        // The button that changed must be named on release as well: Qt looks
+        // up the widget that grabbed the mouse by it, and without it the
+        // release went to the toolbar instead of the button, so no click.
+        QWindowSystemInterface::handleMouseEvent(target, local, global, m_buttons, qtButton,
                                                  pressed ? QEvent::MouseButtonPress
                                                          : QEvent::MouseButtonRelease);
     } else if (type == MsgMouseWheel && payload.size() >= 4) {
@@ -689,6 +706,13 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
                                                          : m_window;
         if (!target)
             return;
+        // There is no window manager to activate us: Qt drops key events for a
+        // window that is not the active one, so make it active first.
+        if (QGuiApplication::focusWindow() != target) {
+            QWindowSystemInterface::handleWindowActivated(target, Qt::OtherFocusReason);
+            if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))
+                qInfo("ohos QPA: activated window for key");
+        }
         int key = toQtKey(code, nullptr);
         QString text;
         if (codepoint > 0 && codepoint < 0x110000) {
@@ -707,6 +731,10 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
             return;
         if (key == 0 && text.isEmpty())
             return;
+        if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))
+            qInfo("ohos QPA: key code=%u qtkey=%d pressed=%d text=%s mods=%d target=%s",
+                  unsigned(code), key, int(pressed), qPrintable(text), toModifiers(mods),
+                  target == m_window ? "main" : "other");
         QWindowSystemInterface::handleKeyEvent(target, timestamp,
                                               pressed ? QEvent::KeyPress : QEvent::KeyRelease,
                                               key, toModifiers(mods), text);
@@ -716,6 +744,12 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
     }
 
     QWindowSystemInterface::flushWindowSystemEvents();
+    if (type == MsgKey && qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG")) {
+        QWindow *focus = QGuiApplication::focusWindow();
+        qInfo("ohos QPA: after flush focusWindow=%s active=%d",
+              focus == m_window ? "main" : (focus ? "other" : "none"),
+              m_window ? int(m_window->isActive()) : -1);
+    }
 }
 
 void QOhosIntegration::handleHello(const QByteArray &payload)
@@ -732,6 +766,9 @@ void QOhosIntegration::handleHello(const QByteArray &payload)
     memcpy(&vpH, payload.constData() + 12, 4);
     if (pxW == 0 || pxH == 0)
         return;
+    if (m_handshakeLoop) {
+        m_handshakeLoop->quit();
+    }
     m_scaleX = (vpW > 0) ? double(pxW) / double(vpW) : 1.0;
     m_scaleY = (vpH > 0) ? double(pxH) / double(vpH) : 1.0;
     if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))

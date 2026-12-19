@@ -12,6 +12,7 @@
 #include <QtGui/QTouchDevice>
 #include <QtGui/QWindow>
 #include <QtNetwork/QTcpSocket>
+#include <QtCore/QEventLoop>
 #include <QtCore/QTimer>
 #include <QtCore/QPointer>
 #include <QtCore/QList>
@@ -117,6 +118,7 @@ private:
     QTcpSocket *m_socket = nullptr;
     QOhosScreen *m_screen = nullptr;
     QByteArray m_buffer;
+    QEventLoop* m_handshakeLoop = nullptr;
     int m_port = 45678;
     QString m_host = QStringLiteral("127.0.0.1");
     double m_scaleX = 1.0;
