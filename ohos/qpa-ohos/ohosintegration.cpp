@@ -425,7 +425,9 @@ void QOhosIntegration::initialize()
     {
         QEventLoop loop;
         m_handshakeLoop = &loop;
-        QTimer::singleShot(5000, &loop, [this]() {
+        // The viewer app may still be starting (loading its native renderer),
+        // so give it a while before giving up: exiting here kills the GUI.
+        QTimer::singleShot(15000, &loop, [this]() {
             if (!m_screen)
                 qFatal("ohos QPA: timed out waiting for viewer handshake");
             }
