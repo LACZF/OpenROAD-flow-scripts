@@ -32,6 +32,9 @@ struct Index {
   private fbW: number = 0;
   private fbH: number = 0;
   private surfaceId: string = '';
+  // Size of the XComponent in vp, from onAreaChange.
+  private areaW: number = 0;
+  private areaH: number = 0;
   private attached: boolean = false;
   private pendingPresent: boolean = false;
   private shiftDown: boolean = false;
@@ -99,22 +102,28 @@ struct Index {
     this.server.sendClose();
   }
 
-  // Device pixels per vp.  The window size may be reported in vp or in px
-  // depending on the platform, so take the surface (always px) as the truth
-  // when the two disagree.
+  // Device pixels per vp: the surface is in pixels, the component area is in
+  // vp.  Deriving it from those two is exact; the window size is reported in
+  // units that differ per platform, so it cannot be used for this.
   private dpr(): number {
-    if (this.winW > 0 && Math.abs(this.winW - this.fbW) > 8) {
-      return this.fbW / this.winW;
+    if (this.areaW > 0 && this.fbW > 0) {
+      return this.fbW / this.areaW;
     }
-    return this.densityPx > 0 ? this.densityPx : 1;
+    return 1;
   }
 
   private vpW(): number {
-    return this.dpr() > 0 ? Math.round(this.fbW / this.dpr()) : this.fbW;
+    if (this.areaW > 0) {
+      return Math.round(this.areaW);
+    }
+    return this.fbW;
   }
 
   private vpH(): number {
-    return this.dpr() > 0 ? Math.round(this.fbH / this.dpr()) : this.fbH;
+    if (this.areaH > 0) {
+      return Math.round(this.areaH);
+    }
+    return this.fbH;
   }
 
   private sendHelloNow(): void {
@@ -130,6 +139,35 @@ struct Index {
     this.refreshSurface();
     if (this.server.isConnected()) {
       this.sendHelloNow();
+    }
+  }
+
+  // Ask for a surface with one buffer pixel per device pixel, so the GUI is
+  // not upscaled by the system before it reaches the screen.  The component
+  // itself keeps its vp size; only the surface it holds gets bigger.
+  private requestNativeSurface(): void {
+    if (this.surfaceId === '' || this.areaW <= 0 || this.areaH <= 0) {
+      return;
+    }
+    const density: number = this.densityPx > 0 ? this.densityPx : 1;
+    if (density <= 1) {
+      return;
+    }
+    const w: number = Math.min(8192, Math.round(this.areaW * density));
+    const h: number = Math.min(8192, Math.round(this.areaH * density));
+    const rect: SurfaceRect = {
+      offsetX: 0,
+      offsetY: 0,
+      surfaceWidth: w,
+      surfaceHeight: h
+    };
+    try {
+      this.controller.setXComponentSurfaceRect(rect);
+      hilog.info(0x0000, TAG, 'requested surface %{public}dx%{public}d', w, h);
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      hilog.warn(0x0000, TAG, 'setXComponentSurfaceRect failed %{public}d %{public}s', err.code,
+        err.message);
     }
   }
 
@@ -162,8 +200,9 @@ struct Index {
       hilog.error(0x0000, TAG, 'attach failed %{public}d %{public}s', err.code, err.message);
       this.attached = false;
     }
-    hilog.info(0x0000, TAG, 'surface %{public}dx%{public}d vp %{public}dx%{public}d attached=%{public}s',
-      w, h, this.vpW(), this.vpH(), this.attached.toString());
+    hilog.info(0x0000, TAG,
+      'surface %{public}dx%{public}d area %{public}dx%{public}d dpr %{public}f attached=%{public}s',
+      w, h, this.vpW(), this.vpH(), this.dpr(), this.attached.toString());
     if (resized) {
       this.sendHelloNow();
     }
@@ -451,6 +490,19 @@ struct Index {
           this.refreshSurface();
           if (this.server.isConnected()) {
             this.sendHelloNow();
+          }
+        })
+        .onAreaChange((oldValue: Area, newValue: Area) => {
+          const w: number = Number(newValue.width);
+          const h: number = Number(newValue.height);
+          if (w > 0 && h > 0) {
+            this.areaW = w;
+            this.areaH = h;
+            this.requestNativeSurface();
+            this.refreshSurface();
+            if (this.server.isConnected()) {
+              this.sendHelloNow();
+            }
           }
         })
         .onDestroy(() => {
