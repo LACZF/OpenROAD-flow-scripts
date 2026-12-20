@@ -220,7 +220,7 @@ void QOhosWindow::setVisible(bool visible)
         if (m_integration)
             if (QOhosIntegration *integration = g_integration)
                 integration->markDirty(geometry());
-        QWindowSystemInterface::handleExposeEvent(window(), QRegion(geometry()));
+        QWindowSystemInterface::handleExposeEvent(window(), QRegion(window()->geometry()));
         QWindowSystemInterface::handleWindowActivated(window(), Qt::ActiveWindowFocusReason);
         QWindowSystemInterface::flushWindowSystemEvents();
         return;
@@ -622,7 +622,9 @@ void QOhosIntegration::dismissPopupOutside(const QPointF &globalPos)
                   window->geometry().width(), window->geometry().height());
         if (!window->isVisible() || window->type() != Qt::Popup)
             continue;
-        if (window->geometry().contains(globalPos.toPoint()))
+        // globalPos is in device pixels, the window geometry in logical ones:
+        // comparing them directly closed every menu as soon as it was clicked.
+        if (window->geometry().contains((globalPos / m_dpr).toPoint()))
             return;
         const ulong ts = ulong(QDateTime::currentMSecsSinceEpoch());
         QWindowSystemInterface::handleKeyEvent(window, ts, QEvent::KeyPress,
