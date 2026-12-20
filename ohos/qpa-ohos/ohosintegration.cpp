@@ -21,6 +21,11 @@
 #include <cstring>
 
 namespace {
+// The integration outlives most windows, but not all of them: QPA destroys the
+// platform windows and backing stores during shutdown, sometimes after the
+// integration itself.  Callbacks check this pointer instead of a member.
+QOhosIntegration *g_integration = nullptr;
+
 QRect platformGeometry(QWindow *window)
 {
     if (!window) {
@@ -213,7 +218,8 @@ void QOhosWindow::setVisible(bool visible)
     }
     if (visible) {
         if (m_integration)
-            m_integration->markDirty(geometry());
+            if (QOhosIntegration *integration = g_integration)
+                integration->markDirty(geometry());
         QWindowSystemInterface::handleExposeEvent(window(), QRegion(geometry()));
         QWindowSystemInterface::handleWindowActivated(window(), Qt::ActiveWindowFocusReason);
         QWindowSystemInterface::flushWindowSystemEvents();
@@ -255,7 +261,8 @@ QOhosBackingStore::QOhosBackingStore(QWindow *window, QOhosIntegration *integrat
 
 QOhosBackingStore::~QOhosBackingStore()
 {
-    if (m_integration)
+    // The integration may already be gone during shutdown.
+    if (m_integration && g_integration == m_integration)
         m_integration->removeStore(this);
 }
 
@@ -280,8 +287,8 @@ void QOhosBackingStore::resize(const QSize &size, const QRegion &staticContents)
     }
     m_image = resized;
     // Redo everything: the new image is larger than what was composited.
-    if (m_window && m_integration)
-        m_integration->markDirty(m_window->geometry());
+    if (m_window && g_integration)
+        g_integration->markDirty(m_window->geometry());
 }
 
 void QOhosBackingStore::flush(QWindow *window, const QRegion &region, const QPoint &offset)
@@ -294,7 +301,8 @@ void QOhosBackingStore::flush(QWindow *window, const QRegion &region, const QPoi
     const QPoint origin = w ? w->geometry().topLeft() : QPoint();
     const QRegion changed
         = region.isEmpty() ? QRegion(m_image.rect()) : region;
-    m_integration->markDirty(changed.translated(origin - offset).boundingRect());
+    if (QOhosIntegration *integration = g_integration)
+        integration->markDirty(changed.translated(origin - offset).boundingRect());
 }
 
 void QOhosIntegration::sendChangedRows(const QRect &area)
@@ -394,6 +402,8 @@ QOhosIntegration::QOhosIntegration(const QStringList &parameters)
 
 QOhosIntegration::~QOhosIntegration()
 {
+    if (g_integration == this)
+        g_integration = nullptr;
     if (m_socket) {
         m_socket->disconnect();
         m_socket->abort();
@@ -404,6 +414,7 @@ QOhosIntegration::~QOhosIntegration()
 
 void QOhosIntegration::initialize()
 {
+    g_integration = this;
     m_socket = new QTcpSocket(qApp);
     m_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
     m_socket->setSocketOption(QAbstractSocket::SendBufferSizeSocketOption, 4 << 20);
@@ -415,7 +426,8 @@ void QOhosIntegration::initialize()
     QObject::connect(m_socket, &QTcpSocket::readyRead, qApp, [this]() { onReadyRead(); });
     QObject::connect(m_socket, &QTcpSocket::disconnected, qApp, []() {
         qWarning("ohos QPA: viewer disconnected, quitting");
-        QCoreApplication::quit();
+        // Leave the current callback before the GUI is torn down.
+        QMetaObject::invokeMethod(qApp, "quit", Qt::QueuedConnection);
     });
 
     // Spin a local event loop for the handshake instead of waitForReadyRead():
@@ -812,7 +824,12 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
                                               key, toModifiers(mods), text);
     } else if (type == MsgClose) {
         qInfo("ohos QPA: viewer closed the window, quitting");
-        QCoreApplication::quit();
+        // Quit from the event loop, not from inside the socket callback, and
+        // do not touch any widget after the viewer went away: shutting down
+        // while a flush runs crashed openroad (SIGSEGV on exit).
+        m_socket->disconnect();
+        QMetaObject::invokeMethod(qApp, "quit", Qt::QueuedConnection);
+        return;
     }
 
     QWindowSystemInterface::flushWindowSystemEvents();
