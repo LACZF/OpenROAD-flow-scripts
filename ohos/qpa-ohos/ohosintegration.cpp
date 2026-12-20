@@ -274,6 +274,10 @@ QPaintDevice *QOhosBackingStore::paintDevice()
 void QOhosBackingStore::resize(const QSize &size, const QRegion &staticContents)
 {
     Q_UNUSED(staticContents)
+    if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))
+        qInfo("ohos QPA: store resize %dx%d window %dx%d dpr %.2f", size.width(), size.height(),
+              m_window ? m_window->size().width() : -1, m_window ? m_window->size().height() : -1,
+              m_window && m_window->handle() ? m_window->handle()->devicePixelRatio() : -1.0);
     if (m_image.size() == size)
         return;
     // Keep what has already been painted: Qt does not repaint the whole
@@ -467,6 +471,12 @@ void QOhosIntegration::initialize()
     qInfo("ohos QPA: connected to viewer on port %d, screen %dx%d dpr %.2f", m_port,
           m_screen->geometry().width(), m_screen->geometry().height(),
           m_screen->devicePixelRatio());
+    if (QScreen *screen = QGuiApplication::primaryScreen()) {
+        qInfo("ohos QPA: QScreen logical %dx%d dpr %.2f available %dx%d",
+              screen->geometry().width(), screen->geometry().height(),
+              screen->devicePixelRatio(), screen->availableGeometry().width(),
+              screen->availableGeometry().height());
+    }
 }
 
 bool QOhosIntegration::hasCapability(Capability cap) const
