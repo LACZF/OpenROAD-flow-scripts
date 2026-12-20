@@ -84,7 +84,6 @@ on the first free port from 5900.
 | `OPENROAD_GUI_SIZE` | VNC framebuffer size, `WIDTHxHEIGHT` (default `3120x2080`) |
 | `QT_QPA_PLATFORM` | bypass all of the above (e.g. `ohos`, `vnc:size=...:port=...`) |
 | `OPENROAD_VIEWER_FPS` | frame rate sent to the viewer (default `30`) |
-| `OPENROAD_VIEWER_NATIVE_PIXELS` | set to `1` to render at the physical resolution instead of logical (vp) pixels; 4x more pixel traffic on a 2x display |
 | `OPENROAD_VIEWER_DEBUG` | set to `1` to show an on-screen HUD with the input the viewer receives (touch/mouse counts); useful when clicks seem to be ignored |
 | `OPENROAD_CURSOR_SIZE` | mouse cursor size in pixels on VNC (default: screen height / 48, clamped to 24–64) |
 | `OPENROAD_GUI_SCALE` | UI scale factor on VNC; by default it follows the framebuffer height (`height / 1400`, snapped to 1/4 steps and clamped to 1–2), so a 3120x2080 frame gets 1.5; ignored when `QT_SCALE_FACTOR` is set |
@@ -93,24 +92,27 @@ on the first free port from 5900.
 
 ## Performance notes
 
-* Repaints are coalesced: the plugin accumulates dirty regions and sends the
-  current backing-store content at `OPENROAD_VIEWER_FPS` (30 by default), so
-  intermediate frames are never transmitted.
-* The viewer keeps a grid of 512x512 tiles; a dirty rectangle only re-uploads
-  the tiles it touches.
+* The GUI is rendered at the display resolution and scaled by the device pixel
+  ratio: the layout is laid out for the window size (logical units) and painted
+  at the surface resolution, so text and wires are sharp without the UI
+  shrinking on a dense display.
+* Repaints are coalesced: the plugin composits all windows into one screen
+  image and, at `OPENROAD_VIEWER_FPS` (30 by default), sends only the rows that
+  differ from what the viewer already has.
+* The viewer blits each damaged rectangle straight into the XComponent surface
+  buffer (`liborrender.so`, one `memcpy` per row) and flushes once per batch:
+  no `PixelMap` rebuild, no per-tile texture upload, no ArkUI layout work.
 * Pixel data is parsed from the socket buffer in place (no per-frame copies).
 * At most one snapshot is in flight: while the socket still holds a previous
   snapshot the plugin keeps accumulating the dirty region instead of queueing
   stale pixels, so clicks are not displayed a frame behind.
-* Full-width rectangles are written straight out of the backing store rows; only
-  partial-width rectangles are copied into a contiguous buffer first.
 * Mouse-move events are throttled to ~60 Hz on the viewer side.
 
 ## Limitations
 
-* Software rendering: the GUI image is copied into the ArkUI `PixelMap`, no
-  GPU composition.  Fine for the raster GUI, but the 3D viewer needs OpenGL and
-  is disabled (`-GPU` build).
+* Software rendering: the GUI is memcpy'd into an `XComponent` surface buffer
+  (GPU composited by the system, not drawn by OpenGL).  Fine for the raster
+  GUI, but the 3D viewer needs OpenGL and is disabled (`-GPU` build).
 * Fonts come from `QT_QPA_FONTDIR` (default `/system/fonts`).
 * Key mapping covers modifiers, arrows, Tab/Enter/Esc/Backspace/Delete,
   Home/End, Page Up/Down, F1–F12; other keys are delivered as text.
