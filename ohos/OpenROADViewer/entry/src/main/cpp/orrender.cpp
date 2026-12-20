@@ -66,17 +66,23 @@ void destroyWindow()
     }
 }
 
-// Copies one damaged rectangle from the CPU framebuffer into the surface
-// buffer, which may have a different stride.
-void copyRect(uint8_t *dst, int dstStride, const Region::Rect &r)
+// Copies the whole framebuffer into the surface buffer.  Only the damaged
+// pixels differ from the last frame, but a buffer handed back by the
+// compositor does not keep the previous content, so a partial update showed
+// the rest of the screen as garbage and the window flickered whenever
+// something moved.
+void copyFrame(uint8_t *dst, int dstStride)
 {
-    const uint8_t *src = g_frame.data() + size_t(r.y) * size_t(g_width) * 4 + size_t(r.x) * 4;
-    uint8_t *out = dst + size_t(r.y) * size_t(dstStride) + size_t(r.x) * 4;
-    const size_t rowBytes = size_t(r.w) * 4;
-    for (uint32_t row = 0; row < r.h; ++row) {
-        memcpy(out, src, rowBytes);
-        src += size_t(g_width) * 4;
-        out += size_t(dstStride);
+    const size_t rowBytes = size_t(g_width) * 4;
+    const uint8_t *src = g_frame.data();
+    if (dstStride == int(rowBytes)) {
+        memcpy(dst, src, rowBytes * size_t(g_height));
+        return;
+    }
+    for (int row = 0; row < g_height; ++row) {
+        memcpy(dst, src, rowBytes);
+        dst += size_t(dstStride);
+        src += rowBytes;
     }
 }
 
@@ -225,15 +231,14 @@ napi_value Present(napi_env env, napi_callback_info info)
         g_dirty.clear();
         return nullptr;
     }
-    uint8_t *dst = static_cast<uint8_t *>(mapped);
-    for (const Region::Rect &rect : g_dirty) {
-        copyRect(dst, handle->stride, rect);
-    }
+    copyFrame(static_cast<uint8_t *>(mapped), handle->stride);
     munmap(mapped, size_t(handle->size));
 
+    // Everything was written: mark the whole buffer instead of a list of
+    // rectangles, so the compositor never mixes in stale pixels.
     Region region;
-    region.rects = g_dirty.data();
-    region.rectNumber = int32_t(g_dirty.size());
+    region.rects = nullptr;
+    region.rectNumber = 0;
     OH_NativeWindow_NativeWindowFlushBuffer(g_window, buffer, fence, region);
     g_dirty.clear();
     return nullptr;
