@@ -92,6 +92,7 @@ struct Index {
         this.connected = true;
         this.status = 'Connected';
         this.sendHelloNow();
+        this.retrySurface(0);
       },
       () => {
         this.connected = false;
@@ -135,7 +136,28 @@ struct Index {
     return this.fbH;
   }
 
+  // Until the XComponent reports a surface size, keep asking: the first
+  // attempt can happen before the surface exists.
+  private retrySurface(attempt: number): void {
+    if (this.attached || attempt > 40) {
+      return;
+    }
+    this.refreshSurface();
+    if (!this.attached) {
+      setTimeout(() => {
+        this.retrySurface(attempt + 1);
+      }, 250);
+    }
+  }
+
   private sendHelloNow(): void {
+    // The surface size is the truth, but the handshake must not wait for it:
+    // the plugin gives up (and openroad exits) when no hello arrives.  Fall
+    // back to the window size and correct it once the surface is known.
+    if (this.fbW <= 0 && this.winW > 0) {
+      this.fbW = this.winW;
+      this.fbH = this.winH;
+    }
     if (this.fbW <= 0 || this.fbH <= 0) {
       return;
     }
