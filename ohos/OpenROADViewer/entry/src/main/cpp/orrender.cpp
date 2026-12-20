@@ -71,18 +71,30 @@ void destroyWindow()
 // compositor does not keep the previous content, so a partial update showed
 // the rest of the screen as garbage and the window flickered whenever
 // something moved.
-void copyFrame(uint8_t *dst, int dstStride)
+// The surface buffer can be smaller than the framebuffer (the system may
+// allocate what it likes), so never write past what the handle describes.
+void copyFrame(uint8_t *dst, const BufferHandle *handle)
 {
-    const size_t rowBytes = size_t(g_width) * 4;
-    const uint8_t *src = g_frame.data();
-    if (dstStride == int(rowBytes)) {
-        memcpy(dst, src, rowBytes * size_t(g_height));
+    if (handle == nullptr || handle->stride <= 0 || handle->size <= 0) {
         return;
     }
-    for (int row = 0; row < g_height; ++row) {
+    const size_t frameRow = size_t(g_width) * 4;
+    const size_t dstStride = size_t(handle->stride);
+    const size_t rowBytes = std::min(frameRow, dstStride);
+    size_t rows = size_t(g_height);
+    if (handle->height > 0) {
+        rows = std::min(rows, size_t(handle->height));
+    }
+    rows = std::min(rows, size_t(handle->size) / dstStride);
+    const uint8_t *src = g_frame.data();
+    if (dstStride == frameRow && rows == size_t(g_height)) {
+        memcpy(dst, src, frameRow * rows);
+        return;
+    }
+    for (size_t row = 0; row < rows; ++row) {
         memcpy(dst, src, rowBytes);
-        dst += size_t(dstStride);
-        src += rowBytes;
+        dst += dstStride;
+        src += frameRow;
     }
 }
 
@@ -220,6 +232,11 @@ napi_value Present(napi_env env, napi_callback_info info)
         g_dirty.clear();
         return nullptr;
     }
+    if (handle->size <= 0 || handle->fd < 0) {
+        OH_NativeWindow_NativeWindowAbortBuffer(g_window, buffer);
+        g_dirty.clear();
+        return nullptr;
+    }
     void *mapped = mmap(handle->virAddr, size_t(handle->size), PROT_READ | PROT_WRITE, MAP_SHARED,
                         handle->fd, 0);
     if (mapped == MAP_FAILED) {
@@ -231,7 +248,7 @@ napi_value Present(napi_env env, napi_callback_info info)
         g_dirty.clear();
         return nullptr;
     }
-    copyFrame(static_cast<uint8_t *>(mapped), handle->stride);
+    copyFrame(static_cast<uint8_t *>(mapped), handle);
     munmap(mapped, size_t(handle->size));
 
     // Everything was written: mark the whole buffer instead of a list of
