@@ -151,10 +151,14 @@ struct Index {
   private sendHelloNow(): void {
     // The surface size is the truth, but the handshake must not wait for it:
     // the plugin gives up (and openroad exits) when no hello arrives.  Fall
-    // back to the window size and correct it once the surface is known.
-    if (this.fbW <= 0 && this.winW > 0) {
-      this.fbW = this.winW;
-      this.fbH = this.winH;
+    // back to the component area and correct it once the surface is known.
+    if (this.fbW <= 0 || this.fbH <= 0) {
+      const w: number = this.areaW > 0 ? Math.round(this.areaW * Math.max(1, this.densityPx))
+                                       : this.winW;
+      const h: number = this.areaH > 0 ? Math.round(this.areaH * Math.max(1, this.densityPx))
+                                       : this.winH;
+      this.fbW = w;
+      this.fbH = h;
     }
     if (this.fbW <= 0 || this.fbH <= 0) {
       return;
@@ -171,6 +175,8 @@ struct Index {
     this.vpHLast = vpH;
     // The GUI is rendered at the surface resolution and the viewer shows it
     // 1:1: sharp at any display size, and only damaged rows travel.
+    hilog.info(0x0000, TAG, 'hello px %{public}dx%{public}d vp %{public}dx%{public}d',
+      this.fbW, this.fbH, vpW, vpH);
     this.server.sendHello(this.fbW, this.fbH, vpW, vpH);
   }
 
@@ -196,7 +202,15 @@ struct Index {
       hilog.warn(0x0000, TAG, 'surface rect failed %{public}d', err.code);
     }
     if (w <= 0 || h <= 0) {
-      return;
+      // The surface rectangle can still read as empty: attach with the area at
+      // display density instead of giving up, or nothing is ever rendered.
+      const d: number = Math.max(1, this.densityPx);
+      if (this.areaW <= 0 || this.areaH <= 0) {
+        return;
+      }
+      w = Math.round(this.areaW * d);
+      h = Math.round(this.areaH * d);
+      hilog.warn(0x0000, TAG, 'surface rect empty, using area %{public}dx%{public}d', w, h);
     }
     const resized: boolean = w !== this.fbW || h !== this.fbH;
     this.fbW = w;
@@ -215,8 +229,8 @@ struct Index {
       this.attached = false;
     }
     hilog.info(0x0000, TAG,
-      'surface %{public}dx%{public}d area %{public}dx%{public}d dpr %{public}f attached=%{public}s',
-      w, h, this.vpW(), this.vpH(), this.dpr(), this.attached.toString());
+      'surface %{public}dx%{public}d area %{public}dx%{public}d dpr %{public}s attached=%{public}s',
+      w, h, this.vpW(), this.vpH(), this.dpr().toFixed(2), this.attached.toString());
     if (resized) {
       this.sendHelloNow();
     }

@@ -29,19 +29,6 @@ export default class EntryAbility extends UIAbility {
       }
     }
     AppStorage.setOrCreate('viewerPort', port);
-    // Render at the device's physical resolution only when asked: it
-    // quadruples the pixel traffic on a 2x display, which makes the GUI feel
-    // unresponsive.  Logical (vp) resolution is the default.
-    let nativePixels: boolean = false;
-    if (params !== undefined) {
-      const raw: Object | undefined = params['px'];
-      if (typeof raw === 'number') {
-        nativePixels = raw !== 0;
-      } else if (typeof raw === 'string') {
-        nativePixels = raw !== '' && raw !== '0';
-      }
-    }
-    AppStorage.setOrCreate('nativePixels', nativePixels);
     // --ps debug 1 shows an on-screen HUD with the input the viewer receives.
     let viewerDebug: boolean = false;
     if (params !== undefined) {
@@ -61,8 +48,8 @@ export default class EntryAbility extends UIAbility {
       hilog.error(DOMAIN, TAG, 'getDefaultDisplaySync failed %{public}d', e.code);
     }
     AppStorage.setOrCreate('density', density);
-    hilog.info(DOMAIN, TAG, 'onCreate port=%{public}d density=%{public}f nativePixels=%{public}s',
-      port, density, nativePixels.toString());
+    hilog.info(DOMAIN, TAG, 'onCreate port=%{public}d density=%{public}s',
+      port, density.toString());
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
