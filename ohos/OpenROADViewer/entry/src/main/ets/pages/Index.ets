@@ -39,8 +39,6 @@ struct Index {
   private attachedId: string = '';
   // Last size handed to the native renderer and to the plugin: repeating it
   // would rebuild the surface and repaint the whole GUI every time.
-  private requestedW: number = 0;
-  private requestedH: number = 0;
   private helloW: number = 0;
   private helloH: number = 0;
   private vpWLast: number = 0;
@@ -180,40 +178,6 @@ struct Index {
     this.refreshSurface();
     if (this.server.isConnected()) {
       this.sendHelloNow();
-    }
-  }
-
-  // Ask for a surface with one buffer pixel per device pixel, so the GUI is
-  // not upscaled by the system before it reaches the screen.  The component
-  // itself keeps its vp size; only the surface it holds gets bigger.
-  private requestNativeSurface(): void {
-    if (this.surfaceId === '' || this.areaW <= 0 || this.areaH <= 0) {
-      return;
-    }
-    const density: number = this.densityPx > 0 ? this.densityPx : 1;
-    if (density <= 1) {
-      return;
-    }
-    const w: number = Math.min(8192, Math.round(this.areaW * density));
-    const h: number = Math.min(8192, Math.round(this.areaH * density));
-    if (w === this.requestedW && h === this.requestedH) {
-      return;
-    }
-    this.requestedW = w;
-    this.requestedH = h;
-    const rect: SurfaceRect = {
-      offsetX: 0,
-      offsetY: 0,
-      surfaceWidth: w,
-      surfaceHeight: h
-    };
-    try {
-      this.controller.setXComponentSurfaceRect(rect);
-      hilog.info(0x0000, TAG, 'requested surface %{public}dx%{public}d', w, h);
-    } catch (e) {
-      const err: BusinessError = e as BusinessError;
-      hilog.warn(0x0000, TAG, 'setXComponentSurfaceRect failed %{public}d %{public}s', err.code,
-        err.message);
     }
   }
 
@@ -548,7 +512,6 @@ struct Index {
           if (w > 0 && h > 0) {
             this.areaW = w;
             this.areaH = h;
-            this.requestNativeSurface();
             this.refreshSurface();
             if (this.server.isConnected()) {
               this.sendHelloNow();
