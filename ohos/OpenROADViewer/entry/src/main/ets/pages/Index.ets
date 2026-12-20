@@ -36,6 +36,15 @@ struct Index {
   private areaW: number = 0;
   private areaH: number = 0;
   private attached: boolean = false;
+  private attachedId: string = '';
+  // Last size handed to the native renderer and to the plugin: repeating it
+  // would rebuild the surface and repaint the whole GUI every time.
+  private requestedW: number = 0;
+  private requestedH: number = 0;
+  private helloW: number = 0;
+  private helloH: number = 0;
+  private vpWLast: number = 0;
+  private vpHLast: number = 0;
   private pendingPresent: boolean = false;
   private shiftDown: boolean = false;
   private ctrlDown: boolean = false;
@@ -130,9 +139,19 @@ struct Index {
     if (this.fbW <= 0 || this.fbH <= 0) {
       return;
     }
+    const vpW: number = this.vpW();
+    const vpH: number = this.vpH();
+    if (this.fbW === this.helloW && this.fbH === this.helloH && vpW === this.vpWLast
+        && vpH === this.vpHLast) {
+      return;
+    }
+    this.helloW = this.fbW;
+    this.helloH = this.fbH;
+    this.vpWLast = vpW;
+    this.vpHLast = vpH;
     // The GUI is rendered at the surface resolution and the viewer shows it
     // 1:1: sharp at any display size, and only damaged rows travel.
-    this.server.sendHello(this.fbW, this.fbH, this.vpW(), this.vpH());
+    this.server.sendHello(this.fbW, this.fbH, vpW, vpH);
   }
 
   onWindowSize(): void {
@@ -155,6 +174,11 @@ struct Index {
     }
     const w: number = Math.min(8192, Math.round(this.areaW * density));
     const h: number = Math.min(8192, Math.round(this.areaH * density));
+    if (w === this.requestedW && h === this.requestedH) {
+      return;
+    }
+    this.requestedW = w;
+    this.requestedH = h;
     const rect: SurfaceRect = {
       offsetX: 0,
       offsetY: 0,
@@ -191,10 +215,14 @@ struct Index {
     const resized: boolean = w !== this.fbW || h !== this.fbH;
     this.fbW = w;
     this.fbH = h;
+    if (this.attached && this.attachedId === this.surfaceId && !resized) {
+      return;
+    }
     try {
       // Re-attaching keeps the native framebuffer the same size as the
       // surface; the surface id itself survives a window resize.
       this.attached = orrender.attach(this.surfaceId, w, h);
+      this.attachedId = this.attached ? this.surfaceId : '';
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       hilog.error(0x0000, TAG, 'attach failed %{public}d %{public}s', err.code, err.message);
@@ -507,6 +535,7 @@ struct Index {
         })
         .onDestroy(() => {
           this.attached = false;
+          this.attachedId = '';
           this.surfaceId = '';
           orrender.detach();
         })
