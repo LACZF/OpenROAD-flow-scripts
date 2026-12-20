@@ -33,12 +33,10 @@ public:
     {
         return QSizeF(m_geometry.size()) / qreal(96.0) * qreal(25.4);
     }
-    // Qt derives the per-screen scale factor from the logical DPI when high
-    // dpi scaling is enabled, and 96 is its base DPI.
-    QDpi logicalDpi() const override
-    {
-        return QDpi(qRound(96.0 * m_dpr), qRound(96.0 * m_dpr));
-    }
+    // Keep the DPI at the Qt base value: the scale factor comes from
+    // QT_SCREEN_SCALE_FACTORS, and Qt then divides the reported DPI by it, so
+    // fonts and layout scale together instead of the text growing twice.
+    QDpi logicalDpi() const override { return QDpi(96, 96); }
     qreal devicePixelRatio() const override { return m_dpr; }
     qreal refreshRate() const override { return 60.0; }
     QString name() const override { return QStringLiteral("ohos"); }

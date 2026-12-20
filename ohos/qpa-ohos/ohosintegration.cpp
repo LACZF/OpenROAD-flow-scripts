@@ -389,13 +389,7 @@ QOhosIntegration::QOhosIntegration(const QStringList &parameters)
     }
     if (qEnvironmentVariableIsEmpty("QT_QPA_FONTDIR"))
         qputenv("QT_QPA_FONTDIR", QByteArray("/system/fonts"));
-    // Let Qt scale the GUI by the device pixel ratio the viewer reports (the
-    // scale factor comes from the screen's logical DPI).  Without it the GUI
-    // would be laid out in device pixels and look half the size on a dense
-    // display; with it the layout stays the same and only the drawing gets
-    // sharper.
-    if (qEnvironmentVariableIsEmpty("QT_ENABLE_HIGHDPI_SCALING"))
-        qputenv("QT_ENABLE_HIGHDPI_SCALING", QByteArray("1"));
+
 }
 
 QOhosIntegration::~QOhosIntegration()
@@ -853,6 +847,13 @@ void QOhosIntegration::handleHello(const QByteArray &payload)
     m_scaleX = (vpW > 0) ? double(pxW) / double(vpW) : 1.0;
     m_scaleY = (vpH > 0) ? double(pxH) / double(vpH) : 1.0;
     m_dpr = dpr > 0 ? dpr : 1.0;
+    // Give Qt the scale factor before the screen is announced: it keeps the
+    // window laid out in logical units while the surface is painted at the
+    // device resolution.  QT_SCREEN_SCALE_FACTORS is exact (no rounding) and
+    // leaves the DPI alone, so text is not scaled twice.
+    if (dpr > 1.0) {
+        qputenv("QT_SCREEN_SCALE_FACTORS", QByteArray::number(dpr, 'g', 6));
+    }
     if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))
         qInfo("ohos QPA: hello px=%ux%u vp=%ux%u dpr=%.3f", pxW, pxH, vpW, vpH, dpr);
     const QRect geometry(0, 0, int(pxW), int(pxH));
