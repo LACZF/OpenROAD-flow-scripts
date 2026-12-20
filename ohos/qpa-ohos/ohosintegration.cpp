@@ -21,6 +21,16 @@
 #include <cstring>
 
 namespace {
+QRect platformGeometry(QWindow *window)
+{
+    if (!window) {
+        return QRect();
+    }
+    if (QPlatformWindow *handle = window->handle()) {
+        return handle->geometry();
+    }
+    return window->geometry();
+}
 enum MessageType : quint8 {
     MsgHello = 'H',
     MsgFrame = 'F',
@@ -162,8 +172,9 @@ int toQtKey(quint16 code, quint32 *codepoint)
 }
 } // namespace
 
-QOhosScreen::QOhosScreen(const QRect &geometry)
-    : m_geometry(geometry)
+QOhosScreen::QOhosScreen(const QRect &deviceGeometry, qreal dpr)
+    : m_geometry(deviceGeometry)
+    , m_dpr(dpr)
 {
 }
 
@@ -353,7 +364,7 @@ void QOhosIntegration::compositeAndSend()
             QWindow *w = store->window();
             if (!w || !w->isVisible() || store->image().isNull())
                 continue;
-            const QRect win = w->geometry();
+            const QRect win(platformGeometry(w).topLeft(), store->image().size());
             const QRect clip = area.intersected(win);
             if (clip.isEmpty())
                 continue;
@@ -378,6 +389,13 @@ QOhosIntegration::QOhosIntegration(const QStringList &parameters)
     }
     if (qEnvironmentVariableIsEmpty("QT_QPA_FONTDIR"))
         qputenv("QT_QPA_FONTDIR", QByteArray("/system/fonts"));
+    // Let Qt scale the GUI by the device pixel ratio the viewer reports (the
+    // scale factor comes from the screen's logical DPI).  Without it the GUI
+    // would be laid out in device pixels and look half the size on a dense
+    // display; with it the layout stays the same and only the drawing gets
+    // sharper.
+    if (qEnvironmentVariableIsEmpty("QT_ENABLE_HIGHDPI_SCALING"))
+        qputenv("QT_ENABLE_HIGHDPI_SCALING", QByteArray("1"));
 }
 
 QOhosIntegration::~QOhosIntegration()
@@ -438,8 +456,9 @@ void QOhosIntegration::initialize()
         compositeAndSend();
     });
     m_flushTimer->start();
-    qInfo("ohos QPA: connected to viewer on port %d, screen %dx%d", m_port,
-          m_screen->geometry().width(), m_screen->geometry().height());
+    qInfo("ohos QPA: connected to viewer on port %d, screen %dx%d dpr %.2f", m_port,
+          m_screen->geometry().width(), m_screen->geometry().height(),
+          m_screen->devicePixelRatio());
 }
 
 bool QOhosIntegration::hasCapability(Capability cap) const
@@ -628,7 +647,7 @@ QWindow *QOhosIntegration::targetWindow(const QPointF &globalPos)
     // with coordinates outside the popup).
     for (int i = m_windows.size() - 1; i >= 0; --i) {
         QWindow *w = m_windows.at(i);
-        if (w && w->isVisible() && w->geometry().contains(globalPos.toPoint()))
+        if (w && w->isVisible() && platformGeometry(w).contains(globalPos.toPoint()))
             return w;
     }
     if (QWindow *focus = QGuiApplication::focusWindow()) {
@@ -665,15 +684,16 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
         QWindow *target = targetWindow(global);
         if (!target)
             return;
-        const QPointF local = global - QPointF(target->geometry().topLeft());
+        const QPointF local = (global - QPointF(platformGeometry(target).topLeft())) / m_dpr;
         m_lastPos = global;
+        const QPointF qtGlobal = global / m_dpr;
         if (target != m_lastTarget) {
             if (m_lastTarget)
                 QWindowSystemInterface::handleLeaveEvent(m_lastTarget);
-            QWindowSystemInterface::handleEnterEvent(target, local, global);
+            QWindowSystemInterface::handleEnterEvent(target, local, qtGlobal);
             m_lastTarget = target;
         }
-        QWindowSystemInterface::handleMouseEvent(target, local, global, m_buttons,
+        QWindowSystemInterface::handleMouseEvent(target, local, qtGlobal, m_buttons,
                                                  Qt::NoButton, QEvent::MouseMove);
     } else if (type == MsgMouseButton && payload.size() >= 6) {
         const int button = quint8(payload.at(0));
@@ -689,7 +709,8 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
         QWindow *target = targetWindow(global);
         if (!target)
             return;
-        const QPointF local = global - QPointF(target->geometry().topLeft());
+        const QPointF local = (global - QPointF(platformGeometry(target).topLeft())) / m_dpr;
+        const QPointF qtGlobal = global / m_dpr;
         const Qt::MouseButton qtButton = toMouseButton(button);
         // Qt dereferences the pressed widget when a release arrives, and the
         // viewer can send one without a press (a dropped message, or a drag
@@ -708,7 +729,7 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
         // The button that changed must be named on release as well: Qt looks
         // up the widget that grabbed the mouse by it, and without it the
         // release went to the toolbar instead of the button, so no click.
-        QWindowSystemInterface::handleMouseEvent(target, local, global, m_buttons, qtButton,
+        QWindowSystemInterface::handleMouseEvent(target, local, qtGlobal, m_buttons, qtButton,
                                                  pressed ? QEvent::MouseButtonPress
                                                          : QEvent::MouseButtonRelease);
     } else if (type == MsgMouseWheel && payload.size() >= 4) {
@@ -719,8 +740,8 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
         QWindow *target = targetWindow(m_lastPos);
         if (!target)
             return;
-        const QPointF local = m_lastPos - QPointF(target->geometry().topLeft());
-        QWindowSystemInterface::handleWheelEvent(target, local, m_lastPos, QPoint(),
+        const QPointF local = (m_lastPos - QPointF(platformGeometry(target).topLeft())) / m_dpr;
+        QWindowSystemInterface::handleWheelEvent(target, local, m_lastPos / m_dpr, QPoint(),
                                                  QPoint(int(dx) * 120, int(dy) * 120),
                                                  Qt::NoModifier, Qt::ScrollUpdate);
     } else if (type == MsgGesture && payload.size() >= 9) {
@@ -744,9 +765,9 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
             return;
         }
         ensureTouchDevice();
-        const QPointF local = global - QPointF(target->geometry().topLeft());
+        const QPointF local = (global - QPointF(platformGeometry(target).topLeft())) / m_dpr;
         QPointF localPos = local;
-        QPointF globalPos = global;
+        QPointF globalPos = global / m_dpr;
         QWindowSystemInterface::handleGestureEventWithRealValue(
             target, m_touchDevice, timestamp, Qt::ZoomNativeGesture,
             qreal(scale) - 1.0, localPos, globalPos);
@@ -824,31 +845,32 @@ void QOhosIntegration::handleHello(const QByteArray &payload)
     if (m_handshakeLoop) {
         m_handshakeLoop->quit();
     }
+    // Qt lays the GUI out at the window size in logical units and paints at
+    // the surface resolution, so text and wires stay sharp on a dense display
+    // without the UI shrinking.  Platform geometry stays in device pixels;
+    // input is converted to logical before it reaches Qt.
+    const double dpr = (vpW > 0) ? double(pxW) / double(vpW) : 1.0;
     m_scaleX = (vpW > 0) ? double(pxW) / double(vpW) : 1.0;
     m_scaleY = (vpH > 0) ? double(pxH) / double(vpH) : 1.0;
+    m_dpr = dpr > 0 ? dpr : 1.0;
     if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))
-        qInfo("ohos QPA: hello px=%ux%u vp=%ux%u scale=%.3f,%.3f", pxW, pxH, vpW, vpH,
-              m_scaleX, m_scaleY);
-    if (pxW > vpW && !qEnvironmentVariableIsSet("OPENROAD_VIEWER_NATIVE_PIXELS")
-        && vpW > 0) {
-        qInfo("ohos QPA: the viewer renders at %ux%u for a %ux%u vp window: "
-              "either OPENROAD_VIEWER_NATIVE_PIXELS is set or an old "
-              "OpenROADViewer build is running (install the current hap), "
-              "which is 4x the pixel traffic.", pxW, pxH, vpW, vpH);
-    }
+        qInfo("ohos QPA: hello px=%ux%u vp=%ux%u dpr=%.3f", pxW, pxH, vpW, vpH, dpr);
     const QRect geometry(0, 0, int(pxW), int(pxH));
     if (!m_screen) {
-        m_screen = new QOhosScreen(geometry);
+        m_screen = new QOhosScreen(geometry, m_dpr);
         return;
     }
-    if (m_screen->geometry() == geometry)
+    if (m_screen->geometry() == geometry && qFuzzyCompare(m_screen->devicePixelRatio(), m_dpr))
         return;
-    m_screen->setGeometry(geometry);
-    if (QScreen *qs = m_screen->screen())
-        QWindowSystemInterface::handleScreenGeometryChange(qs, geometry, geometry);
+    if (m_screen->geometry() != geometry) {
+        m_screen->setGeometry(geometry);
+        if (QScreen *qs = m_screen->screen())
+            QWindowSystemInterface::handleScreenGeometryChange(qs, geometry, geometry);
+    }
     if (m_window) {
-        m_window->setGeometry(geometry);
-        QWindowSystemInterface::handleExposeEvent(m_window, QRegion(geometry));
+        if (QPlatformWindow *handle = m_window->handle())
+            handle->setGeometry(geometry);
+        QWindowSystemInterface::handleExposeEvent(m_window, QRegion(m_window->geometry()));
         QWindowSystemInterface::flushWindowSystemEvents();
     }
 }

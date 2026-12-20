@@ -22,7 +22,10 @@ class QOhosIntegration;
 class QOhosScreen : public QPlatformScreen
 {
 public:
-    explicit QOhosScreen(const QRect &geometry);
+    // The geometry is in device pixels, as QPlatformScreen expects; the device
+    // pixel ratio tells Qt how large the GUI is in logical units, so it lays
+    // out for the window size and paints at the surface resolution.
+    explicit QOhosScreen(const QRect &deviceGeometry, qreal dpr);
     QRect geometry() const override { return m_geometry; }
     int depth() const override { return 32; }
     QImage::Format format() const override { return QImage::Format_ARGB32_Premultiplied; }
@@ -30,8 +33,13 @@ public:
     {
         return QSizeF(m_geometry.size()) / qreal(96.0) * qreal(25.4);
     }
-    QDpi logicalDpi() const override { return QDpi(96, 96); }
-    qreal devicePixelRatio() const override { return 1.0; }
+    // Qt derives the per-screen scale factor from the logical DPI when high
+    // dpi scaling is enabled, and 96 is its base DPI.
+    QDpi logicalDpi() const override
+    {
+        return QDpi(qRound(96.0 * m_dpr), qRound(96.0 * m_dpr));
+    }
+    qreal devicePixelRatio() const override { return m_dpr; }
     qreal refreshRate() const override { return 60.0; }
     QString name() const override { return QStringLiteral("ohos"); }
     QPlatformCursor *cursor() const override { return nullptr; }
@@ -39,6 +47,7 @@ public:
 
 private:
     QRect m_geometry;
+    qreal m_dpr = 1.0;
 };
 
 class QOhosWindow : public QPlatformWindow
@@ -129,6 +138,7 @@ private:
     QString m_host = QStringLiteral("127.0.0.1");
     double m_scaleX = 1.0;
     double m_scaleY = 1.0;
+    qreal m_dpr = 1.0;
     Qt::MouseButtons m_buttons;
     QPointF m_lastPos;
     QWindow *m_window = nullptr;
