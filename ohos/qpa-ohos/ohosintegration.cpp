@@ -209,6 +209,20 @@ void QOhosIntegration::markDirty(const QRect &rect)
         m_dirty += clipped;
 }
 
+void QOhosIntegration::flushNow()
+{
+    // Qt delivers window system events from a loop that keeps draining until
+    // the queue is empty, so the events posted below (expose, activate) are
+    // delivered by the outer call anyway.  Flushing again from inside that
+    // loop deadlocks: opening a menu creates its popup window from a mouse
+    // press handler, which ends up re-entering this function.
+    if (m_inFlush)
+        return;
+    m_inFlush = true;
+    QWindowSystemInterface::flushWindowSystemEvents();
+    m_inFlush = false;
+}
+
 void QOhosWindow::setVisible(bool visible)
 {
     const bool wasVisible = m_visible;
@@ -222,7 +236,8 @@ void QOhosWindow::setVisible(bool visible)
                 integration->markDirty(geometry());
         QWindowSystemInterface::handleExposeEvent(window(), QRegion(window()->geometry()));
         QWindowSystemInterface::handleWindowActivated(window(), Qt::ActiveWindowFocusReason);
-        QWindowSystemInterface::flushWindowSystemEvents();
+        if (QOhosIntegration *integration = g_integration)
+            integration->flushNow();
         return;
     }
     if (wasVisible && m_integration) {
@@ -242,7 +257,8 @@ void QOhosWindow::setWindowState(Qt::WindowStates state)
             QWindowSystemInterface::handleGeometryChange(window(), g);
         }
         QWindowSystemInterface::handleExposeEvent(window(), QRegion(g));
-        QWindowSystemInterface::flushWindowSystemEvents();
+        if (QOhosIntegration *integration = g_integration)
+            integration->flushNow();
     }
     QWindowSystemInterface::handleWindowStateChanged(window(), m_state);
 }
@@ -301,12 +317,16 @@ void QOhosBackingStore::flush(QWindow *window, const QRegion &region, const QPoi
     if (m_image.isNull() || !m_integration)
         return;
     // Coalesce: let the integration recomposite and send at the next tick.
-    const QWindow *w = this->window();
-    const QPoint origin = w ? w->geometry().topLeft() : QPoint();
-    const QRegion changed
-        = region.isEmpty() ? QRegion(m_image.rect()) : region;
-    if (QOhosIntegration *integration = g_integration)
-        integration->markDirty(changed.translated(origin - offset).boundingRect());
+    // The region is in device pixels, like the image and the composite; only
+    // the window position has to be added in device pixels as well (the
+    // window's own geometry() is in logical units, which put a popup's dirty
+    // area 2.85x too close to the top left and left stale pixels behind).
+    QRegion changed = region.isEmpty() ? QRegion(m_image.rect()) : region;
+    if (QOhosIntegration *integration = g_integration) {
+        const QPoint origin = m_window ? platformGeometry(m_window).topLeft() : QPoint();
+        Q_UNUSED(offset)
+        integration->markDirty(changed.translated(origin).boundingRect());
+    }
 }
 
 void QOhosIntegration::sendChangedRows(const QRect &area)
@@ -508,6 +528,32 @@ QAbstractEventDispatcher *QOhosIntegration::createEventDispatcher() const
     return new QEventDispatcherUNIX;
 }
 
+namespace {
+// Without a theme Qt picks a style from its built-in hints and lets that style
+// size widgets with one font while the widgets paint with another, which left
+// toolbar buttons shorter than their own labels (the bottom half of the button
+// was dead space, so a tap under "Timing" hit the canvas instead of the
+// button) and drew the scroll bar arrows as solid black blocks.  Fusion is
+// self-contained: it ships its own metrics and primitives, so layout, painting
+// and hit testing agree.
+class QOhosTheme : public QPlatformTheme
+{
+public:
+    QVariant themeHint(ThemeHint hint) const override
+    {
+        if (hint == StyleNames)
+            return QStringList(QStringLiteral("Fusion"));
+        return QPlatformTheme::themeHint(hint);
+    }
+};
+} // namespace
+
+QPlatformTheme *QOhosIntegration::createPlatformTheme(const QString &name) const
+{
+    Q_UNUSED(name)
+    return new QOhosTheme;
+}
+
 QPlatformFontDatabase *QOhosIntegration::fontDatabase() const
 {
     static QFreeTypeFontDatabase *db = nullptr;
@@ -695,18 +741,32 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
         return;
     }
     const ulong timestamp = ulong(QDateTime::currentMSecsSinceEpoch());
+    // Positions travel in device pixels: QWindowSystemInterface takes native
+    // coordinates and divides by the device pixel ratio itself.  Dividing here
+    // as well made every click land at 1/dpr of where the finger was, which
+    // also closed menu popups that the tap had just opened.
     if (type == MsgMouseMove && payload.size() >= 4) {
         qint16 x = 0;
         qint16 y = 0;
         memcpy(&x, payload.constData(), 2);
         memcpy(&y, payload.constData() + 2, 2);
         const QPointF global(x * m_scaleX, y * m_scaleY);
+        // A touch drag reports both a mouse move and the touch move for the
+        // same finger, and ArkUI delivers them faster than the GUI can redraw:
+        // coalescing keeps the event queue short, which is what makes dragging
+        // feel stuck.  The position is only dropped, never delayed.
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (global == m_lastPos && now - m_lastMoveMs < 100)
+            return;
+        if (now - m_lastMoveMs < 12)
+            return;
+        m_lastMoveMs = now;
         QWindow *target = targetWindow(global);
         if (!target)
             return;
-        const QPointF local = (global - QPointF(platformGeometry(target).topLeft())) / m_dpr;
+        const QPointF local = global - QPointF(platformGeometry(target).topLeft());
         m_lastPos = global;
-        const QPointF qtGlobal = global / m_dpr;
+        const QPointF qtGlobal = global;
         if (target != m_lastTarget) {
             if (m_lastTarget)
                 QWindowSystemInterface::handleLeaveEvent(m_lastTarget);
@@ -723,20 +783,33 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
         memcpy(&x, payload.constData() + 2, 2);
         memcpy(&y, payload.constData() + 4, 2);
         const QPointF global(x * m_scaleX, y * m_scaleY);
+        const Qt::MouseButton qtButton = toMouseButton(button);
+        // Drop a repeated press before anything else: a tap that opens a menu
+        // arrives as a mouse press plus a synthesised touch press in the same
+        // spot, and treating the second one as a click elsewhere sent Escape
+        // to the popup and closed the menu the first press had just opened.
+        // Qt also dereferences the pressed widget when a release arrives, and
+        // the viewer can send one without a press (a dropped message, or a
+        // drag cancelled by a second finger): that crashed openroad.
+        if (pressed == m_buttons.testFlag(qtButton))
+            return;
+        // The same tap comes in twice (mouse click plus the touch it was
+        // synthesised from).  The first click can close a dialog, and the
+        // repeat then lands on whatever the dialog was covering — that killed
+        // openroad when the second press hit the widget underneath.
+        if (pressed && timestamp - ulong(m_lastReleaseMs) < 60 && global == m_lastReleasePos)
+            return;
         if (pressed) {
             dismissPopupOutside(global);
+        } else {
+            m_lastReleaseMs = qint64(timestamp);
+            m_lastReleasePos = global;
         }
         QWindow *target = targetWindow(global);
         if (!target)
             return;
-        const QPointF local = (global - QPointF(platformGeometry(target).topLeft())) / m_dpr;
-        const QPointF qtGlobal = global / m_dpr;
-        const Qt::MouseButton qtButton = toMouseButton(button);
-        // Qt dereferences the pressed widget when a release arrives, and the
-        // viewer can send one without a press (a dropped message, or a drag
-        // cancelled by a second finger): that crashed openroad.
-        if (pressed == m_buttons.testFlag(qtButton))
-            return;
+        const QPointF local = global - QPointF(platformGeometry(target).topLeft());
+        const QPointF qtGlobal = global;
         if (pressed)
             m_buttons |= qtButton;
         else
@@ -760,13 +833,18 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
         QWindow *target = targetWindow(m_lastPos);
         if (!target)
             return;
-        const QPointF local = (m_lastPos - QPointF(platformGeometry(target).topLeft())) / m_dpr;
-        QWindowSystemInterface::handleWheelEvent(target, local, m_lastPos / m_dpr, QPoint(),
+        const QPointF local = m_lastPos - QPointF(platformGeometry(target).topLeft());
+        QWindowSystemInterface::handleWheelEvent(target, local, m_lastPos, QPoint(),
                                                  QPoint(int(dx) * 120, int(dy) * 120),
                                                  Qt::NoModifier, Qt::ScrollUpdate);
     } else if (type == MsgGesture && payload.size() >= 9) {
         // Pinch: phase 0/1/2 (begin/update/end) at (x, y) in vp, 'scale' is
-        // the ratio since the previous event.  Qt maps it to a zoom gesture.
+        // the ratio since the previous event.  The GUI widgets have no native
+        // gesture handler at all: the layout viewer zooms on wheel events
+        // (Ctrl+wheel scrolls instead), so the pinch is turned into wheel
+        // notches at the pinch centre.  Sending a zoom gesture here did
+        // nothing, which is why neither a touch screen nor a touchpad could
+        // zoom the layout.
         const int phase = quint8(payload.at(0));
         qint16 x = 0;
         qint16 y = 0;
@@ -778,19 +856,32 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
         QWindow *target = targetWindow(global);
         if (!target)
             return;
-        if (phase == 2) {
+        const QPointF local = global - QPointF(platformGeometry(target).topLeft());
+        // The viewer zooms around QCursor::pos(), so put the pointer at the
+        // pinch centre before each step.
+        QWindowSystemInterface::handleMouseEvent(target, local, global, m_buttons, Qt::NoButton,
+                                                 QEvent::MouseMove);
+        m_lastPos = global;
+        if (phase == 0 || phase == 2) {
+            m_pinchAccum = 0.0;
             return;
         }
-        if (phase == 0 || scale <= 0.0f) {
+        if (!(scale > 0.0f) || qFuzzyCompare(qreal(scale), 1.0)) {
             return;
         }
-        ensureTouchDevice();
-        const QPointF local = (global - QPointF(platformGeometry(target).topLeft())) / m_dpr;
-        QPointF localPos = local;
-        QPointF globalPos = global / m_dpr;
-        QWindowSystemInterface::handleGestureEventWithRealValue(
-            target, m_touchDevice, timestamp, Qt::ZoomNativeGesture,
-            qreal(scale) - 1.0, localPos, globalPos);
+        // One notch zooms by the viewer's fixed 1.2 step: convert the pinch
+        // ratio into notches and keep the remainder, so a slow pinch still
+        // zooms instead of rounding away.
+        m_pinchAccum += qLn(qreal(scale)) / qLn(1.2);
+        const int steps = int(m_pinchAccum);
+        if (steps == 0)
+            return;
+        m_pinchAccum -= steps;
+        // The viewer zooms on Ctrl+wheel by default (a plain wheel scrolls),
+        // so the synthesised wheel carries ControlModifier.
+        QWindowSystemInterface::handleWheelEvent(target, local, global, QPoint(),
+                                                 QPoint(0, steps * 120), Qt::ControlModifier,
+                                                 Qt::ScrollUpdate);
     } else if (type == MsgKey && payload.size() >= 8) {
         quint16 code = 0;
         memcpy(&code, payload.constData(), 2);
@@ -829,7 +920,7 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
             return;
         if (qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG"))
             qInfo("ohos QPA: key code=%u qtkey=%d pressed=%d text=%s mods=%d target=%s",
-                  unsigned(code), key, int(pressed), qPrintable(text), toModifiers(mods),
+                  unsigned(code), key, int(pressed), qPrintable(text), int(toModifiers(mods)),
                   target == m_window ? "main" : "other");
         QWindowSystemInterface::handleKeyEvent(target, timestamp,
                                               pressed ? QEvent::KeyPress : QEvent::KeyRelease,
@@ -844,7 +935,11 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
         return;
     }
 
-    QWindowSystemInterface::flushWindowSystemEvents();
+    // A move is only a hover: Qt flushes it with the next event anyway, and
+    // flushing here made every mouse sample cost a full synchronous round
+    // trip through the GUI, which is what made dragging lag behind.
+    if (type != MsgMouseMove)
+        flushNow();
     if (type == MsgKey && qEnvironmentVariableIsSet("OPENROAD_QPA_DEBUG")) {
         QWindow *focus = QGuiApplication::focusWindow();
         qInfo("ohos QPA: after flush focusWindow=%s active=%d",
@@ -874,14 +969,29 @@ void QOhosIntegration::handleHello(const QByteArray &payload)
     // the surface resolution, so text and wires stay sharp on a dense display
     // without the UI shrinking.  Platform geometry stays in device pixels;
     // input is converted to logical before it reaches Qt.
-    const double dpr = (vpW > 0) ? double(pxW) / double(vpW) : 1.0;
+    const double physicalDpr = (vpW > 0) ? double(pxW) / double(vpW) : 1.0;
+    // Input stays in physical pixels; only the layout is zoomed, so the same
+    // variable as the VNC path can make the GUI and its text bigger without
+    // moving any click.  The default is above 1 because this GUI is driven by
+    // a finger: at the display's own density the menu bar is only ~14 vp tall
+    // and a tap on it, or on the toolbar buttons right below, lands on the
+    // neighbour far too often.
+    double uiScale = 1.5;
+    if (const QByteArray scaleEnv = qgetenv("OPENROAD_GUI_SCALE"); !scaleEnv.isEmpty()) {
+        bool ok = false;
+        const double requested = scaleEnv.toDouble(&ok);
+        if (ok && requested >= 0.5 && requested <= 4.0)
+            uiScale = requested;
+    }
+    const double dpr = physicalDpr * uiScale;
     m_scaleX = (vpW > 0) ? double(pxW) / double(vpW) : 1.0;
     m_scaleY = (vpH > 0) ? double(pxH) / double(vpH) : 1.0;
     m_dpr = dpr > 0 ? dpr : 1.0;
-    // Give Qt the scale factor before the screen is announced: it keeps the
-    // window laid out in logical units while the surface is painted at the
-    // device resolution.  QT_SCREEN_SCALE_FACTORS is exact (no rounding) and
-    // leaves the DPI alone, so text is not scaled twice.
+    // Give Qt the layout scale before the screen is announced.  The backing
+    // store image carries the same factor, so the GUI is laid out in logical
+    // units and painted scaled into the device-resolution image.
+    // Qt builds its scale tables while the platform is starting up, so the
+    // factor has to be in the environment before the main window is created.
     if (dpr > 1.0) {
         qputenv("QT_SCREEN_SCALE_FACTORS", QByteArray::number(dpr, 'g', 6));
     }
@@ -903,6 +1013,6 @@ void QOhosIntegration::handleHello(const QByteArray &payload)
         if (QPlatformWindow *handle = m_window->handle())
             handle->setGeometry(geometry);
         QWindowSystemInterface::handleExposeEvent(m_window, QRegion(m_window->geometry()));
-        QWindowSystemInterface::flushWindowSystemEvents();
+        flushNow();
     }
 }

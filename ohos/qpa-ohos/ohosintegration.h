@@ -5,6 +5,7 @@
 #include <qpa/qplatformwindow.h>
 #include <qpa/qplatformbackingstore.h>
 #include <qpa/qplatformfontdatabase.h>
+#include <qpa/qplatformtheme.h>
 #include <QtCore/QByteArray>
 #include <QtCore/QRect>
 #include <QtCore/QStringList>
@@ -33,10 +34,15 @@ public:
     {
         return QSizeF(m_geometry.size()) / qreal(96.0) * qreal(25.4);
     }
-    // Keep the DPI at the Qt base value: the scale factor comes from
-    // QT_SCREEN_SCALE_FACTORS, and Qt then divides the reported DPI by it, so
-    // fonts and layout scale together instead of the text growing twice.
-    QDpi logicalDpi() const override { return QDpi(96, 96); }
+    // Qt divides the reported DPI by the scale factor before it converts a
+    // point size into pixels.  Reporting the plain 96 therefore made every
+    // font 1/dpr of the size it should be: the GUI was laid out for a 733x464
+    // logical window but the glyphs were drawn at 12 device pixels, so every
+    // label overflowed its widget (a tap under "Timing" landed on the canvas
+    // below it) and the menus and dialogs were misaligned.  Multiplying the
+    // DPI by the factor cancels that division: fonts come out at their normal
+    // logical size and are then painted at the surface resolution.
+    QDpi logicalDpi() const override { return QDpi(96.0 * m_dpr, 96.0 * m_dpr); }
     qreal devicePixelRatio() const override { return m_dpr; }
     qreal refreshRate() const override { return 60.0; }
     QString name() const override { return QStringLiteral("ohos"); }
@@ -103,12 +109,17 @@ public:
     QPlatformBackingStore *createPlatformBackingStore(QWindow *window) const override;
     QAbstractEventDispatcher *createEventDispatcher() const override;
     QPlatformFontDatabase *fontDatabase() const override;
+    QPlatformTheme *createPlatformTheme(const QString &name) const override;
 
     void sendMessage(const QByteArray &message);
     void removeStore(QOhosBackingStore *store) { m_stores.removeAll(store); }
     // A window painted, moved, appeared or disappeared: the composite over
     // this area has to be rebuilt.
     void markDirty(const QRect &rect);
+    // Deliver the queued window system events.  Never nested: opening a popup
+    // (a menu) creates a window from inside event delivery, and a nested
+    // flush there hangs the whole GUI.
+    void flushNow();
     void sendFrame(int x, int y, int w, int h, const uchar *data, int stride);
     // True when the previous snapshot has (almost) left the socket, i.e. the
     // viewer has consumed it.  Sending earlier only queues stale pixels and
@@ -139,6 +150,10 @@ private:
     qreal m_dpr = 1.0;
     Qt::MouseButtons m_buttons;
     QPointF m_lastPos;
+    qint64 m_lastMoveMs = 0;
+    double m_pinchAccum = 0.0;
+    qint64 m_lastReleaseMs = 0;
+    QPointF m_lastReleasePos;
     QWindow *m_window = nullptr;
     QList<QPointer<QWindow>> m_windows;
     QList<QOhosBackingStore *> m_stores;
@@ -153,4 +168,5 @@ private:
     QImage m_frame;
     QImage m_sent;
     QRegion m_dirty;
+    bool m_inFlush = false;
 };

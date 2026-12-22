@@ -55,26 +55,39 @@ export default class EntryAbility extends UIAbility {
   onWindowStageCreate(windowStage: window.WindowStage): void {
     const mainWindow: window.Window = windowStage.getMainWindowSync();
 
-    mainWindow.setWindowLayoutFullScreen(true).catch((err: BusinessError) => {
+    // A normal, decorated window on purpose.  The top few vp of a full-screen
+    // window belong to the system (drag/resize gesture), so a Qt menu bar
+    // pinned to the top edge could not be clicked and pulled up the window
+    // frame instead.  The title bar also gives the window somewhere to be
+    // dragged and closed from, and keeps the menu bar clear of the edge.
+    mainWindow.setWindowLayoutFullScreen(false).catch((err: BusinessError) => {
       hilog.warn(DOMAIN, TAG, 'setWindowLayoutFullScreen %{public}d', err.code);
     });
     mainWindow.setWindowKeepScreenOn(true).catch((err: BusinessError) => {
       hilog.warn(DOMAIN, TAG, 'setWindowKeepScreenOn %{public}d', err.code);
     });
-    // The window opens at its default size otherwise, and the GUI is laid out
-    // for that smaller frame.
     try {
-      mainWindow.maximize();
-    } catch (err) {
-      const e: BusinessError = err as BusinessError;
-      hilog.warn(DOMAIN, TAG, 'maximize %{public}d', e.code);
-    }
-    try {
-      mainWindow.setWindowDecorVisible(false);
+      mainWindow.setWindowDecorVisible(true);
     } catch (err) {
       const e: BusinessError = err as BusinessError;
       hilog.warn(DOMAIN, TAG, 'setWindowDecorVisible %{public}d', e.code);
     }
+    // The title bar is what makes a windowed GUI usable, but once the window
+    // fills the screen it is only wasted space: drop it when maximized and put
+    // it back when the window is restored.  The layout stays out of the system
+    // areas, so the menu bar keeps clear of the top edge gesture zone.
+    mainWindow.on('windowStatusChange', (status: window.WindowStatusType) => {
+      const maximized: boolean = status === window.WindowStatusType.MAXIMIZE
+        || status === window.WindowStatusType.FULL_SCREEN;
+      try {
+        mainWindow.setWindowDecorVisible(!maximized);
+      } catch (err) {
+        const e: BusinessError = err as BusinessError;
+        hilog.warn(DOMAIN, TAG, 'windowStatusChange decor %{public}d', e.code);
+      }
+      hilog.info(DOMAIN, TAG, 'windowStatusChange %{public}d decor=%{public}s',
+        status, (!maximized).toString());
+    });
     try {
       mainWindow.setWindowTitle('OpenROAD');
     } catch (err) {

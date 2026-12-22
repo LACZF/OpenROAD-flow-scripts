@@ -136,7 +136,8 @@ help:
 	@echo "  OPENROAD_GUI_SIZE       VNC framebuffer size, WIDTHxHEIGHT"
 	@echo "                          (default: 3120x2080)."
 	@echo "  OPENROAD_GUI_SCALE      UI scale on VNC (default: framebuffer"
-	@echo "                          height / 1400, snapped to 1/4, in 1..2)."
+	@echo "                          height / 1400, snapped to 1/4, in 1..2)"
+	@echo "                          and in the viewer (default: 1.5)."
 	@echo "  OPENROAD_DOCK_WIDTH     Left/right panel width in vp on VNC and"
 	@echo "                          in the viewer (default: 220)."
 	@echo "  OPENROAD_CURSOR_SIZE    Mouse cursor size in pixels on VNC."
@@ -256,7 +257,8 @@ ohos-qpa:
 	    -DCMAKE_C_COMPILER=$(OHOS_LLVM)/clang \
 	    -DCMAKE_CXX_COMPILER=$(OHOS_LLVM)/clang++
 	cmake --build $(OHOS_QPA_DIR)/build -j $(BUILD_THREADS)
-	cp -f $(OHOS_QPA_DIR)/build/platforms/libqohos.so $(QT5_PREFIX)/plugins/platforms/
+	cp -f $(OHOS_QPA_DIR)/build/platforms/libqohos.so $(QT5_PREFIX)/plugins/platforms/libqohos.so.new
+	mv -f $(QT5_PREFIX)/plugins/platforms/libqohos.so.new $(QT5_PREFIX)/plugins/platforms/libqohos.so
 
 # Generate the OpenROADViewer signing materials and write them into
 # ohos/OpenROADViewer/build-profile.json5 (not tracked; machine specific).

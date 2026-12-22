@@ -44,6 +44,11 @@ struct Index {
   private vpWLast: number = 0;
   private vpHLast: number = 0;
   private pendingPresent: boolean = false;
+  // The component area is reported in vp only once the layout settles, and
+  // the surface size is known earlier: sending the handshake straight after
+  // attaching would announce a pixel ratio of one and lay the GUI out at
+  // twice its size.  Wait a beat for the area, then send.
+  private helloTimer: number = -1;
   private shiftDown: boolean = false;
   private ctrlDown: boolean = false;
   private altDown: boolean = false;
@@ -89,11 +94,25 @@ struct Index {
       () => {
         this.connected = true;
         this.status = 'Connected';
+        // A new openroad process knows nothing about the previous handshake,
+        // and without a hello it aborts after its 15 s handshake timeout.  The
+        // last size is only a dedup cache for one connection, so forget it.
+        this.helloW = 0;
+        this.helloH = 0;
+        this.vpWLast = 0;
+        this.vpHLast = 0;
         this.sendHelloNow();
+        if (!this.helloW) {
+          this.scheduleHello();
+        }
         this.retrySurface(0);
       },
       () => {
         this.connected = false;
+        this.helloW = 0;
+        this.helloH = 0;
+        this.vpWLast = 0;
+        this.vpHLast = 0;
         this.status = 'Disconnected, waiting for OpenROAD on 127.0.0.1:' + this.viewerPort;
       }
     );
@@ -110,10 +129,14 @@ struct Index {
     this.server.sendClose();
   }
 
-  // Device pixels per vp: the surface is in pixels, the component area is in
-  // vp.  Deriving it from those two is exact; the window size is reported in
-  // units that differ per platform, so it cannot be used for this.
+  // Device pixels per vp.  The display density is authoritative: the earlier
+  // handshake has to go out before the component has a layout, and deriving
+  // the ratio from the area then reported the surface size as if it were vp,
+  // which made Qt lay the GUI out at half the intended size (tiny fonts).
   private dpr(): number {
+    if (this.densityPx > 0) {
+      return this.densityPx;
+    }
     if (this.areaW > 0 && this.fbW > 0) {
       return this.fbW / this.areaW;
     }
@@ -121,17 +144,20 @@ struct Index {
   }
 
   private vpW(): number {
-    if (this.areaW > 0) {
-      return Math.round(this.areaW);
+    if (this.fbW > 0) {
+      // Floor, not round: the plugin derives the pixel ratio from this, and a
+      // rounded-up vp makes the window a pixel wider than the surface, which
+      // re-sends the whole frame on every tick.
+      return Math.max(1, Math.floor(this.fbW / this.dpr()));
     }
-    return this.fbW;
+    return this.areaW > 0 ? Math.round(this.areaW) : this.fbW;
   }
 
   private vpH(): number {
-    if (this.areaH > 0) {
-      return Math.round(this.areaH);
+    if (this.fbH > 0) {
+      return Math.max(1, Math.floor(this.fbH / this.dpr()));
     }
-    return this.fbH;
+    return this.areaH > 0 ? Math.round(this.areaH) : this.fbH;
   }
 
   // Until the XComponent reports a surface size, keep asking: the first
@@ -148,15 +174,31 @@ struct Index {
     }
   }
 
+  private scheduleHello(): void {
+    if (this.helloTimer >= 0) {
+      return;
+    }
+    this.helloTimer = setTimeout(() => {
+      this.helloTimer = -1;
+      if (!this.server.isConnected()) {
+        return;
+      }
+      this.sendHelloNow();
+      if (!this.helloW) {
+        // Neither the surface nor the component area has a size yet: keep
+        // trying, the plugin exits when no hello arrives at all.
+        this.scheduleHello();
+      }
+    }, 200);
+  }
+
   private sendHelloNow(): void {
     // The surface size is the truth, but the handshake must not wait for it:
     // the plugin gives up (and openroad exits) when no hello arrives.  Fall
     // back to the component area and correct it once the surface is known.
     if (this.fbW <= 0 || this.fbH <= 0) {
-      const w: number = this.areaW > 0 ? Math.round(this.areaW * Math.max(1, this.densityPx))
-                                       : this.winW;
-      const h: number = this.areaH > 0 ? Math.round(this.areaH * Math.max(1, this.densityPx))
-                                       : this.winH;
+      const w: number = this.areaW > 0 ? Math.round(this.areaW) : this.winW;
+      const h: number = this.areaH > 0 ? Math.round(this.areaH) : this.winH;
       this.fbW = w;
       this.fbH = h;
     }
@@ -202,14 +244,13 @@ struct Index {
       hilog.warn(0x0000, TAG, 'surface rect failed %{public}d', err.code);
     }
     if (w <= 0 || h <= 0) {
-      // The surface rectangle can still read as empty: attach with the area at
-      // display density instead of giving up, or nothing is ever rendered.
-      const d: number = Math.max(1, this.densityPx);
+      // The surface rectangle can still read as empty: attach with the area
+      // instead of giving up, or nothing is ever rendered.
       if (this.areaW <= 0 || this.areaH <= 0) {
         return;
       }
-      w = Math.round(this.areaW * d);
-      h = Math.round(this.areaH * d);
+      w = Math.round(this.areaW);
+      h = Math.round(this.areaH);
       hilog.warn(0x0000, TAG, 'surface rect empty, using area %{public}dx%{public}d', w, h);
     }
     const resized: boolean = w !== this.fbW || h !== this.fbH;
@@ -231,8 +272,8 @@ struct Index {
     hilog.info(0x0000, TAG,
       'surface %{public}dx%{public}d area %{public}dx%{public}d dpr %{public}s attached=%{public}s',
       w, h, this.vpW(), this.vpH(), this.dpr().toFixed(2), this.attached.toString());
-    if (resized) {
-      this.sendHelloNow();
+    if (resized || !this.helloW) {
+      this.scheduleHello();
     }
   }
 
@@ -504,6 +545,39 @@ struct Index {
     }
   }
 
+  private handleAxis(event: AxisEvent): void {
+    // A touchpad pinch arrives as a pinch axis event; a two-finger scroll
+    // arrives as scroll steps and is forwarded as a wheel.
+    const pinch: number = event.getPinchAxisScaleValue();
+    hilog.info(0x0000, TAG,
+      'axis act=%{public}d pinch=%{public}s v=%{public}s h=%{public}s step=%{public}s src=%{public}d',
+      event.action, pinch.toString(), event.getVerticalAxisValue().toString(),
+      event.getHorizontalAxisValue().toString(),
+      (event.scrollStep === undefined ? -1 : event.scrollStep).toString(), event.source);
+    if (pinch > 0) {
+      if (event.action === AxisAction.BEGIN || this.lastPinchScale <= 0) {
+        this.lastPinchScale = pinch;
+        this.server.sendGesture(0, event.x, event.y, 1);
+        return;
+      }
+      if (event.action === AxisAction.END || event.action === AxisAction.CANCEL) {
+        this.lastPinchScale = 0;
+        this.server.sendGesture(2, event.x, event.y, 1);
+        return;
+      }
+      const ratio: number = pinch / this.lastPinchScale;
+      this.lastPinchScale = pinch;
+      if (Math.abs(ratio - 1) > 0.002) {
+        this.server.sendGesture(1, event.x, event.y, ratio);
+      }
+      return;
+    }
+    const s: number | undefined = event.scrollStep;
+    if (s !== undefined && s !== 0) {
+      this.server.sendWheel(0, s);
+    }
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       XComponent({
@@ -513,12 +587,15 @@ struct Index {
       })
         .width('100%')
         .height('100%')
+        // The axis events may be delivered to the surface itself rather than
+        // to the Stack that hosts it, so both listen.
+        .onAxisEvent((event: AxisEvent) => {
+          this.handleAxis(event);
+        })
         .onLoad(() => {
           this.surfaceId = this.controller.getXComponentSurfaceId();
           this.refreshSurface();
-          if (this.server.isConnected()) {
-            this.sendHelloNow();
-          }
+          this.scheduleHello();
         })
         .onAreaChange((oldValue: Area, newValue: Area) => {
           const w: number = Number(newValue.width);
@@ -572,31 +649,7 @@ struct Index {
       this.handleTouch(event);
     })
     .onAxisEvent((event: AxisEvent) => {
-      // A touchpad pinch arrives as a pinch axis event; a two-finger scroll
-      // arrives as scroll steps and is forwarded as a wheel.
-      const pinch: number = event.getPinchAxisScaleValue();
-      if (pinch > 0) {
-        if (event.action === AxisAction.BEGIN || this.lastPinchScale <= 0) {
-          this.lastPinchScale = pinch;
-          this.server.sendGesture(0, event.x, event.y, 1);
-          return;
-        }
-        if (event.action === AxisAction.END || event.action === AxisAction.CANCEL) {
-          this.lastPinchScale = 0;
-          this.server.sendGesture(2, event.x, event.y, 1);
-          return;
-        }
-        const ratio: number = pinch / this.lastPinchScale;
-        this.lastPinchScale = pinch;
-        if (Math.abs(ratio - 1) > 0.002) {
-          this.server.sendGesture(1, event.x, event.y, ratio);
-        }
-        return;
-      }
-      const s: number | undefined = event.scrollStep;
-      if (s !== undefined && s !== 0) {
-        this.server.sendWheel(0, s);
-      }
+      this.handleAxis(event);
     })
     .onKeyEvent((event: KeyEvent) => {
       this.handleKey(event);
