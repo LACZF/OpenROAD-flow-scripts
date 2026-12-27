@@ -90,6 +90,60 @@ on the first free port from 5900.
 | `OPENROAD_DOCK_WIDTH` | width of the left/right dock panels in vp (default `300`; drag the separator to change it) |
 | `OPENROAD_QPA_DEBUG` | print incoming message types from the plugin |
 
+## Workbench: editor, files and GUI tabs
+
+The viewer is also a small, self-contained workbench.  Tabs hold the OpenROAD
+GUI and text files, and every tab is built only while it is visible.
+
+```
+┌──────────────── OpenROADViewer ────────────────┐
+│ tabs: OpenROAD | main.tcl | default-build.mk   │
+│ ┌ explorer ┐ ┌────────── pane ─────────┐       │
+│ │ workspace│ │ editor / GUI surface    │       │
+│ │ history  │ │                         │       │
+│ └──────────┘ └─────────────────────────┘       │
+└────────────────────────────────────────────────┘
+```
+
+Everything runs inside the hap: there is no daemon to start.  The app sandbox
+is the default workspace (a `welcome.txt` is created on first launch), and the
+Explorer's **Open file...** / **Open folder...** actions use the system file
+picker for files outside the sandbox.  Picker URIs are persisted on a
+best-effort basis so recent entries keep working after a restart; if the grant
+is gone, the app asks you to pick the file again.
+
+The GUI tab still arrives over loopback: start `openroad -gui` (or `make gui`)
+on the same machine and the app shows its window.  Editor/file actions do not
+need an OpenROAD session.
+
+Optional launch parameters (`aa start -b com.openroad.viewer -a
+EntryAbility --ps ...`):
+
+| Parameter | Meaning |
+| --------- | ------- |
+| `port` | viewer port to listen on (the GUI "just works" one, default `45678`) |
+| `path` | open this file at startup (must be inside the sandbox or a picker URI) |
+| `debug` | `1` to draw the input HUD on the GUI |
+
+### Editor
+
+* File tree on the left (path bar to jump into the sandbox), history tab with
+  recent files and folders; both are stored in preferences and survive a
+  restart.
+* Editor: `TextArea`, `Ctrl+S` to save, unsaved tabs show a dot and ask before
+  closing.  Files over 2 MB open read-only (first 5000 lines), over 8 MB are
+  refused.  Sandbox saves are atomic and refuse to overwrite a file that
+  changed on disk; the dialog offers to force it.
+* Terminal: the bottom panel runs a **real interactive shell on a pty**,
+  in-process (`liborpty.so`: `posix_openpt` + `fork` + `exec`), the same
+  approach OHCodium/MKCode use.  It prefers `zsh -l -i` (which sources
+  `~/.zshrc`, so the user's PATH is picked up) and falls back to the HarmonyOS
+  system shell (`/system/bin/sh`, mksh); the pty output is parsed by
+  the Rust screen model in `liborsterm.so`.  New terminals start in the
+  explorer's current folder (a picker grant is inherited by the shell).  Keys
+  are sent as raw pty input (physical keyboard); there is no text field, so
+  IME composition is not supported.
+
 ## Performance notes
 
 * The GUI is rendered at the display resolution and scaled by the device pixel
@@ -107,6 +161,12 @@ on the first free port from 5900.
   snapshot the plugin keeps accumulating the dirty region instead of queueing
   stale pixels, so clicks are not displayed a frame behind.
 * Mouse-move events are throttled to ~60 Hz on the viewer side.
+* Only the visible tab is built.  A hidden terminal keeps its Rust screen
+  model (1000 lines, ~2 MB) but no widgets; a hidden GUI keeps only its socket.
+* Terminal output is parsed in Rust and rendered per visible line, with no
+  whole-buffer copies into ArkTS.
+* Nothing polls: the app reconnects to the daemon with a backoff and otherwise
+  sleeps until a socket, a shell or a keystroke arrives.
 
 ## Limitations
 
@@ -117,3 +177,10 @@ on the first free port from 5900.
 * Key mapping covers modifiers, arrows, Tab/Enter/Esc/Backspace/Delete,
   Home/End, Page Up/Down, F1–F12; other keys are delivered as text.
 * Closing the viewer window quits `openroad -gui`.
+* The workbench is self-contained: files come from the app sandbox or the
+  system file picker, so arbitrary paths (such as a project checkout in the
+  home directory) have to be selected once with **Open file/folder...**.
+* The terminal is a login shell on a pty inside the hap: it can only see what
+  the app can see (the sandbox and directions the user picked), and it takes
+  physical-keyboard input only (no IME candidate window).
+* No syntax highlighting and no LSP yet.

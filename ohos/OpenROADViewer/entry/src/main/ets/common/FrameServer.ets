@@ -1,59 +1,119 @@
 import { socket } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { Bytes, MsgType, RectInfo, VIEWER_DEFAULT_PORT } from './ViewerProtocol';
+import { Bytes, MsgType, RectInfo } from './ViewerProtocol';
 
 const TAG: string = 'ORViewer';
 
+export class LinkListener {
+  up: () => void = () => {};
+  down: () => void = () => {};
+}
+
+// One listening port for one openroad GUI session.  The app runs one of these
+// per session, so a terminal can reserve a port before the viewer tab exists:
+// openroad connects to a port that is already accepting and skips launching
+// the ability itself.
 export class FrameServer {
-  private static shared: FrameServer | undefined = undefined;
+  private port: number = 0;
   private server: socket.TCPSocketServer | undefined = undefined;
   private conn: socket.TCPSocketConnection | undefined = undefined;
   private buf: Uint8Array = new Uint8Array(1 << 16);
   private head: number = 0;
   private tail: number = 0;
-  private onFrame: (r: RectInfo, px: ArrayBuffer, offset: number) => void
-      = (r: RectInfo, px: ArrayBuffer, offset: number) => {};
-  private onBatch: (count: number) => void = (count: number) => {};
-  private onLinkUp: () => void = () => {};
-  private onLinkDown: () => void = () => {};
   private running: boolean = false;
 
-  static instance(): FrameServer {
-    if (FrameServer.shared === undefined) {
-      FrameServer.shared = new FrameServer();
-    }
-    return FrameServer.shared;
+  onFrame: (r: RectInfo, px: ArrayBuffer, offset: number) => void
+      = (r: RectInfo, px: ArrayBuffer, offset: number) => {};
+  onBatch: (count: number) => void = (count: number) => {};
+  // The manager watches the port to open a tab, the pane watches it to show a
+  // status: both listen, so this is a list rather than one callback pair.
+  private links: LinkListener[] = [];
+
+  constructor(port: number) {
+    this.port = port;
   }
 
-  setHandlers(onFrame: (r: RectInfo, px: ArrayBuffer, offset: number) => void,
-    onBatch: (count: number) => void, onLinkUp: () => void,
-    onLinkDown: () => void): void {
-    this.onFrame = onFrame;
-    this.onBatch = onBatch;
-    this.onLinkUp = onLinkUp;
-    this.onLinkDown = onLinkDown;
+  id(): number {
+    return this.port;
+  }
+
+  isRunning(): boolean {
+    return this.running;
   }
 
   isConnected(): boolean {
     return this.conn !== undefined;
   }
 
-  start(port: number): Promise<void> {
+  setFrameHandlers(onFrame: (r: RectInfo, px: ArrayBuffer, offset: number) => void,
+    onBatch: (count: number) => void): void {
+    this.onFrame = onFrame;
+    this.onBatch = onBatch;
+  }
+
+  clearFrameHandlers(): void {
+    this.onFrame = (r: RectInfo, px: ArrayBuffer, offset: number) => {};
+    this.onBatch = (count: number) => {};
+  }
+
+  addLinkListener(onUp: () => void, onDown: () => void): LinkListener {
+    const l: LinkListener = new LinkListener();
+    l.up = onUp;
+    l.down = onDown;
+    this.links.push(l);
+    return l;
+  }
+
+  removeLinkListener(l: LinkListener): void {
+    const kept: LinkListener[] = [];
+    for (const x of this.links) {
+      if (x !== l) {
+        kept.push(x);
+      }
+    }
+    this.links = kept;
+  }
+
+  private fireUp(): void {
+    for (const l of this.links) {
+      l.up();
+    }
+  }
+
+  private fireDown(): void {
+    for (const l of this.links) {
+      l.down();
+    }
+  }
+
+  start(): Promise<void> {
     if (this.running) {
       return Promise.resolve();
     }
     const srv: socket.TCPSocketServer = socket.constructTCPSocketServerInstance();
-    const addr: socket.NetAddress = { address: '127.0.0.1', port: port, family: 1 };
+    const addr: socket.NetAddress = { address: '127.0.0.1', port: this.port, family: 1 };
     this.server = srv;
     this.running = true;
     srv.on('connect', (c: socket.TCPSocketConnection) => {
       this.attach(c);
     });
     srv.on('error', (e: BusinessError) => {
-      hilog.error(0x0000, TAG, 'server error %{public}d %{public}s', e.code, e.message);
+      hilog.error(0x0000, TAG, 'server %{public}d error %{public}d %{public}s',
+        this.port, e.code, e.message);
     });
     return srv.listen(addr);
+  }
+
+  close(): void {
+    this.disconnect();
+    const srv: socket.TCPSocketServer | undefined = this.server;
+    this.server = undefined;
+    this.running = false;
+    if (srv !== undefined) {
+      srv.off('connect');
+      srv.close().then(() => {}).catch((e: BusinessError) => {});
+    }
   }
 
   private attach(c: socket.TCPSocketConnection): void {
@@ -74,13 +134,13 @@ export class FrameServer {
         this.conn = undefined;
         this.head = 0;
         this.tail = 0;
-        this.onLinkDown();
+        this.fireDown();
       }
     });
     c.on('error', (e: BusinessError) => {
       hilog.warn(0x0000, TAG, 'conn error %{public}d %{public}s', e.code, e.message);
     });
-    this.onLinkUp();
+    this.fireUp();
   }
 
   private ensureCapacity(extra: number): void {
@@ -132,7 +192,7 @@ export class FrameServer {
         r.h = dv.getUint16(19, true);
         const dataLen: number = len - 16;
         if (dataLen === r.w * r.h * 4 && dataLen > 0) {
-          // Zero copy: hand the pixel bytes straight to the PixelMap writer.
+          // Zero copy: hand the pixel bytes straight to the surface writer.
           const pixels: ArrayBuffer = this.buf.buffer as ArrayBuffer;
           this.onFrame(r, pixels, base + 21 - this.buf.byteOffset);
           frames++;
@@ -205,6 +265,12 @@ export class FrameServer {
   sendClose(): void {
     this.send(Bytes.close());
   }
-}
 
-export const DEFAULT_PORT: number = VIEWER_DEFAULT_PORT;
+  sendPause(): void {
+    this.send(Bytes.pause());
+  }
+
+  sendRepaint(): void {
+    this.send(Bytes.repaint());
+  }
+}

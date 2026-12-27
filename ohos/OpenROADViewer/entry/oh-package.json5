@@ -6,7 +6,9 @@
   "author": "",
   "license": "",
   "dependencies": {
-    "liborrender.so": "file:./src/main/cpp/types/liborrender"
+    "liborrender.so": "file:./src/main/cpp/types/liborrender",
+    "liborpty.so": "file:./src/main/cpp/types/liborpty",
+    "liborsterm.so": "file:./src/main/cpp/types/liborsterm"
   }
 }
 

@@ -10,3 +10,6 @@ include_directories(${NATIVERENDER_ROOT_PATH}/include)
 
 add_library(orrender SHARED orrender.cpp)
 target_link_libraries(orrender PUBLIC libace_napi.z.so libnative_window.so libhilog_ndk.z.so)
+
+add_library(orpty SHARED orpty.cpp)
+target_link_libraries(orpty PUBLIC libace_napi.z.so libhilog_ndk.z.so)

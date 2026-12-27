@@ -28,6 +28,13 @@ BUILD_THREADS ?= $(shell nproc --all 2>/dev/null || echo 4)
 OHOS_DIR ?= $(CURDIR)/ohos
 OHOS_QPA_DIR ?= $(OHOS_DIR)/qpa-ohos
 OHOS_VIEWER_DIR ?= $(OHOS_DIR)/OpenROADViewer
+# Workbench host side: the daemon that owns terminals, files and plugins, and
+# the Rust terminal model compiled into the hap.
+OHOS_HOST_DIR ?= $(OHOS_DIR)/host
+OHOS_TERM_DIR ?= $(OHOS_DIR)/native/orsterm
+OHOS_HOSTD ?= $(OHOS_HOST_DIR)/target/release/orfs-hostd
+CARGO ?= cargo
+HOST_PORT ?= 46000
 # OpenROADViewer hap: product in build-profile.json5 and debug/release mode.
 OHOS_VIEWER_PRODUCT ?= default
 OHOS_VIEWER_BUILD_MODE ?= debug
@@ -54,7 +61,8 @@ DEPS_INSTALLER = tools/OpenROAD/etc/DependencyInstaller.sh
 OPENROAD_BUILDER = tools/OpenROAD/etc/Build.sh
 
 .PHONY: help all deps deps-base deps-common qt5 tools openroad yosys klayout \
-        ohos ohos-qpa ohos-viewer ohos-viewer-clean ohos-signature devecocli-check flow gui clean clean-flow
+        ohos ohos-qpa ohos-host ohos-host-run ohos-host-selftest ohos-term \
+        ohos-viewer ohos-viewer-clean ohos-signature devecocli-check flow gui clean clean-flow
 .NOTPARALLEL:
 
 OPENROAD_USE_VIEWER ?= 1
@@ -77,7 +85,8 @@ help:
 	@echo "                OpenROAD GUI (native OpenROADViewer window on"
 	@echo "                HarmonyOS)."
 	@echo "  ohos          Build the HarmonyOS GUI host: the \"ohos\" Qt"
-	@echo "                platform plugin and the OpenROADViewer hap."
+	@echo "                platform plugin, the orfs-hostd workbench daemon"
+	@echo "                and the OpenROADViewer hap."
 	@echo "  help          Show this help."
 	@echo ""
 	@echo "Tools (components):"
@@ -99,13 +108,15 @@ help:
 	@echo "                Requires the patched source tree in QT5_SRC."
 	@echo ""
 	@echo "HarmonyOS GUI host:"
-	@echo "  ohos          Build both ohos-qpa and ohos-viewer."
+	@echo "  ohos          Build the plugin and the viewer (self-contained hap)."
 	@echo "  ohos-qpa      Build the \"ohos\" Qt platform plugin and install it"
-	@echo "                into QT5_PREFIX/plugins/platforms."
 	@echo "  ohos-viewer   Build the OpenROADViewer hap (needs devecocli)."
 	@echo "  ohos-viewer-clean  Remove the OpenROADViewer build outputs."
 	@echo "  ohos-signature     Generate the OpenROADViewer signing materials"
 	@echo "                     (once per machine; FORCE=1 overwrites)."
+	@echo "  (legacy) ohos-host / ohos-host-run / ohos-host-selftest / ohos-term"
+	@echo "                keep the old daemon-backed workbench buildable, but"
+	@echo "                the shipped app no longer needs or uses them."
 	@echo ""
 	@echo "Flow targets:"
 	@echo "  flow          Synthesis through routed GDS (yosys -> floorplan ->"
@@ -260,6 +271,23 @@ ohos-qpa:
 	cp -f $(OHOS_QPA_DIR)/build/platforms/libqohos.so $(QT5_PREFIX)/plugins/platforms/libqohos.so.new
 	mv -f $(QT5_PREFIX)/plugins/platforms/libqohos.so.new $(QT5_PREFIX)/plugins/platforms/libqohos.so
 
+ohos-host:
+	cd $(OHOS_HOST_DIR) && $(CARGO) build --release
+	@echo "[INFO] host daemon: $(OHOS_HOSTD)"
+
+# Foreground: the workbench connects to this, and terminals live in it, so it
+# is started once per desktop session rather than per tab.
+ohos-host-run: ohos-host
+	$(OHOS_HOSTD) --port $(HOST_PORT) --plugin-dir $(OHOS_HOST_DIR)/target/release
+
+ohos-host-selftest: ohos-host
+	$(OHOS_HOSTD) --selftest --plugin-dir $(OHOS_HOST_DIR)/target/release
+
+ohos-term:
+	cd $(OHOS_TERM_DIR) && $(CARGO) build --release
+	mkdir -p $(OHOS_VIEWER_DIR)/entry/libs/arm64-v8a
+	cp -f $(OHOS_TERM_DIR)/target/release/liborsterm.so $(OHOS_VIEWER_DIR)/entry/libs/arm64-v8a/liborsterm.so
+
 # Generate the OpenROADViewer signing materials and write them into
 # ohos/OpenROADViewer/build-profile.json5 (not tracked; machine specific).
 # Needs "devecocli auth login" once.  Pass FORCE=1 to overwrite existing
@@ -267,7 +295,7 @@ ohos-qpa:
 ohos-signature: devecocli-check
 	cd $(OHOS_VIEWER_DIR) && $(DEVECO_CLI) signature generate --product $(OHOS_VIEWER_PRODUCT) $(if $(filter 1,$(FORCE)),--force)
 
-ohos-viewer: devecocli-check
+ohos-viewer: ohos-term devecocli-check
 	cd $(OHOS_VIEWER_DIR) && $(DEVECO_CLI) build --product $(OHOS_VIEWER_PRODUCT) --modules entry@default --build-mode $(OHOS_VIEWER_BUILD_MODE)
 	@echo "[INFO] OpenROADViewer hap:" && ls -1 $(OHOS_VIEWER_OUT)/*.hap
 
@@ -289,6 +317,8 @@ gui:
 	$(MAKE) -C flow DESIGN_CONFIG=$(DESIGN_CONFIG) gui_final \
 	    QT_QPA_PLATFORM=$(QT_QPA_PLATFORM) \
 	    OPENROAD_VIEWER_PORT=$(OPENROAD_VIEWER_PORT) \
+	    OPENROAD_VIEWER_BUNDLE=com.example.OpenRoad.Studio \
+	    OPENROAD_VIEWER_ABILITY=EntryAbility \
 	    OPENROAD_USE_VIEWER=$(OPENROAD_USE_VIEWER) \
 	    OPENROAD_VIEWER_FPS=$(OPENROAD_VIEWER_FPS) \
 	    OPENROAD_GUI_SIZE=$(OPENROAD_GUI_SIZE) \

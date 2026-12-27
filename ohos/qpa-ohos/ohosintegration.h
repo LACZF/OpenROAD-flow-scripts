@@ -169,4 +169,6 @@ private:
     QImage m_sent;
     QRegion m_dirty;
     bool m_inFlush = false;
+    bool m_paused = false;
+    bool m_forceFull = false;
 };

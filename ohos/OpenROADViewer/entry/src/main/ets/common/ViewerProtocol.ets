@@ -9,6 +9,10 @@ export class MsgType {
   static readonly GESTURE: number = 0x47;
   static readonly KEY: number = 0x4B;
   static readonly CLOSE: number = 0x43;
+  // Hidden tab: stop composing and sending frames.
+  static readonly PAUSE: number = 0x50;
+  // Tab shown again: forget what the viewer has and send a full frame.
+  static readonly REPAINT: number = 0x52;
 }
 
 export class RectInfo {
@@ -90,5 +94,13 @@ export class Bytes {
 
   static close(): ArrayBuffer {
     return Bytes.envelope(MsgType.CLOSE, new ArrayBuffer(0));
+  }
+
+  static pause(): ArrayBuffer {
+    return Bytes.envelope(MsgType.PAUSE, new ArrayBuffer(0));
+  }
+
+  static repaint(): ArrayBuffer {
+    return Bytes.envelope(MsgType.REPAINT, new ArrayBuffer(0));
   }
 }

@@ -111,3 +111,11 @@ bazel-kepler-formal
 venv/
 .venv/
 tmp/
+/.deveco/
+/ORViewer.log
+/ohos/OpenROADViewer/ORViewer.log
+/ohos/host/target/
+/ohos/native/orsterm/target/
+/ohos/qpa-ohos/build/
+/ohos/orfs-assets/__pycache__/
+**.pyc

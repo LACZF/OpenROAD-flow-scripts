@@ -44,7 +44,11 @@ enum MessageType : quint8 {
     MsgMouseWheel = 'W',
     MsgGesture = 'G',
     MsgKey = 'K',
-    MsgClose = 'C'
+    MsgClose = 'C',
+    // Viewer side tab switching: pause composition while hidden, and forget
+    // what the viewer has when it is shown again.
+    MsgPause = 'P',
+    MsgRepaint = 'R'
 };
 
 QByteArray envelope(quint8 type, const QByteArray &payload)
@@ -354,10 +358,11 @@ void QOhosIntegration::sendChangedRows(const QRect &area)
     };
     for (int y = area.top(); y <= area.bottom(); ++y) {
         const bool differs
-            = memcmp(m_frame.constScanLine(y) + area.left() * 4,
-                     m_sent.constScanLine(y) + area.left() * 4,
-                     size_t(rowBytes))
-              != 0;
+            = m_forceFull
+              || memcmp(m_frame.constScanLine(y) + area.left() * 4,
+                        m_sent.constScanLine(y) + area.left() * 4,
+                        size_t(rowBytes))
+                   != 0;
         if (differs && runStart < 0)
             runStart = y;
         else if (!differs && runStart >= 0)
@@ -369,6 +374,10 @@ void QOhosIntegration::sendChangedRows(const QRect &area)
 
 void QOhosIntegration::compositeAndSend()
 {
+    // A hidden tab has no surface, so composing would only burn CPU: the
+    // dirty region keeps accumulating and the first frame after 'R' is full.
+    if (m_paused)
+        return;
     if (!m_screen || m_dirty.isEmpty())
         return;
     const QRect screenRect = m_screen->geometry();
@@ -407,6 +416,7 @@ void QOhosIntegration::compositeAndSend()
     painter.end();
     for (const QRect &raw : dirty)
         sendChangedRows(raw.intersected(screenRect));
+    m_forceFull = false;
 }
 
 QOhosIntegration::QOhosIntegration(const QStringList &parameters)
@@ -741,6 +751,19 @@ void QOhosIntegration::handleMessage(quint8 type, const QByteArray &payload)
         return;
     }
     const ulong timestamp = ulong(QDateTime::currentMSecsSinceEpoch());
+    if (type == MsgPause) {
+        m_paused = true;
+        return;
+    }
+    if (type == MsgRepaint) {
+        // A new surface has no pixels: send every row once, even the ones the
+        // old surface already had.
+        m_paused = false;
+        m_forceFull = true;
+        if (m_screen)
+            markDirty(m_screen->geometry());
+        return;
+    }
     // Positions travel in device pixels: QWindowSystemInterface takes native
     // coordinates and divides by the device pixel ratio itself.  Dividing here
     // as well made every click land at 1/dpr of where the finger was, which
@@ -1002,8 +1025,14 @@ void QOhosIntegration::handleHello(const QByteArray &payload)
         m_screen = new QOhosScreen(geometry, m_dpr);
         return;
     }
-    if (m_screen->geometry() == geometry && qFuzzyCompare(m_screen->devicePixelRatio(), m_dpr))
+    if (m_screen->geometry() == geometry && qFuzzyCompare(m_screen->devicePixelRatio(), m_dpr)) {
+        // Same size, new surface: the viewer may have lost the pixels while
+        // its tab was hidden, so the next tick has to be a full frame.
+        m_forceFull = true;
+        m_paused = false;
+        markDirty(geometry);
         return;
+    }
     if (m_screen->geometry() != geometry) {
         m_screen->setGeometry(geometry);
         if (QScreen *qs = m_screen->screen())
